@@ -2,6 +2,8 @@
 
 面向常驻推理进程的优化实验内环，Python 3.10+，核心仅使用标准库。独立实现，设计参考 RSInfer 502a47a 的 ChangeSet、Planner、Coordinator 和 Unit Runtime。无需安装 RSInfer。当前面向隔离的离线实验，单个控制器独占一个引擎和一份 SQLite 数据库。
 
+新版入口见[验证式热更新](docs/verified-updates.md)。包含执行点与源文件扫描、宿主状态检查点、提交前见证请求、多 Rank 准备投票、按批量重捕获、图预热与缓存淘汰。新版 TP 实验使用 `GraphReplica`，旧版单卡实验保留作为对照。升级时控制器与所有 Worker 需要同步更新，避免混用不同的回执格式。
+
 ## 快速验证
 
 在本目录运行
@@ -50,9 +52,9 @@ SGLang 0.5.21 的离线适配器使用独占的 `Session`。可分别指定 Atte
 
 ### ACL Graph 解码图实测
 
-[单卡图更新与回滚实验](docs/aclgraph.md) 在 vLLM-Ascend 0.34.0rc1 V2 的 `FULL_DECODE_ONLY` 模式下，验证了 Attention、MLP、MoE 和联合变更。仅更新 Python 方法无法改变已捕获图。新候选需要重捕获整组解码图。缓存命中后可以切换已有图，回滚时复用原图。固定批量 1 和 2 的实测经过图内标记、真实回放次数及输出摘要核验。
+[双卡图更新与回滚实验](docs/verified-updates.md) 在 vLLM-Ascend 0.34.0rc1 V2 的 `FULL_DECODE_ONLY` 模式下，支持按解码批量 1、2 选择性重捕获、预热、复用和回滚。Qwen3.5-4B 和两种随机 MoE 模型的 TP=2 实验覆盖了准备失败、部分激活、验证拒绝。EP 开启后基线失败，尚未验证 EP 热更新。
 
-此实验使用单独的 `GraphExtension` 和固定输入，不会放宽通用 Eager 适配器的检查。动态批次、图外缓存、多卡并发与故障恢复仍需单独验证。
+[原单卡实验](docs/aclgraph.md) 采用整组重捕获。仅更新 Python 方法无法改变已捕获图。两种实验使用独立的 `GraphExtension` 和固定输入，均在模块返回的张量上插入候选操作。通用 Eager 适配器仍拒绝图模式。动态批次、跨请求缓存、并发负载和设备故障恢复仍需单独验证。
 
 ### 按实例绑定模型方法
 
