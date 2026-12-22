@@ -59,11 +59,18 @@ class TestDiscovery(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             copy = Path(work)/"helper.py"
             copy.write_text("def project(x):\n    return x\n")
+            sub = Path(work) / "nested"
+            sub.mkdir()
+            alias = sub / ".." / copy.name
             idx = {"attention:layers.0.self_attn": dict(path="layers.0.self_attn", method="forward",
-                   spans=[dict(file=str(copy), start=1, end=2)])}
+                   spans=[dict(file=str(alias), start=1, end=2)])}
             with patch("rsinner.discovery.source_index", return_value=idx):
                 watch = SourceWatch(self.model)
             self.assertFalse(watch.scan(self.manifest)["edits"])
+            with self.assertRaisesRegex(ValueError, "conflicting revisions"):
+                watch.scan(self.manifest, revisions={alias: b"a", copy: b"b"})
+            with self.assertRaisesRegex(ValueError, "outside indexed"):
+                watch.scan(self.manifest, revisions={sub / "unknown.py": b"c"})
             name = "attention:layers.0.self_attn"
             bucketed = {"host": self.manifest["host"],
                         "slots": {f"{name}@{n}": self.manifest["slots"][name] for n in (1, 2)}}
