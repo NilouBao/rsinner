@@ -22,8 +22,9 @@ class RecoveryRequired(RuntimeError):
 
 
 class Loop:
-    def __init__(self, path, adapter: Adapter, initial, timeout=60):
+    def __init__(self, path, adapter: Adapter, initial, timeout=60, *, state=None):
         self.adapter, self.timeout = adapter, timeout
+        self.state = state
         self.lock = asyncio.Lock()
         order(initial)
         if not adapter.ranks:
@@ -34,6 +35,7 @@ class Loop:
             CREATE TABLE IF NOT EXISTS head(singleton PRIMARY KEY, version);
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, ts, tx, phase, detail);
             CREATE TABLE IF NOT EXISTS pending(singleton PRIMARY KEY, tx);
+            CREATE TABLE IF NOT EXISTS host_state(version PRIMARY KEY, body);
         """)
         with self.db:
             self._store(initial)
@@ -41,6 +43,32 @@ class Loop:
 
     def _store(self, m):
         self.db.execute("INSERT OR IGNORE INTO versions VALUES(?,?)", (identity(m), encode(m)))
+
+    def _save_state(self, version, settings):
+        self.db.execute("INSERT OR IGNORE INTO host_state VALUES(?,?)", (version, encode(settings)))
+        if self._load_state(version) != settings:
+            raise RuntimeError("untracked host state drift")
+
+    def _load_state(self, version):
+        row = self.db.execute("SELECT body FROM host_state WHERE version=?", (version,)).fetchone()
+        if row is None:
+            raise ValueError("no verified state checkpoint for version")
+        return json.loads(row[0])
+
+    async def _check_state(self, tx, version, kind, changed, expected=None):
+        if expected is not None:
+            await asyncio.wait_for(self.state.restore(expected, changed), self.timeout)
+        else:
+            await asyncio.wait_for(self.state.reset(changed), self.timeout)
+        verdict = await asyncio.wait_for(self.state.check(version, kind, changed), self.timeout)
+        with self.db:
+            self._event(tx, "canary", version=version, kind=kind, verdict=verdict)
+        if not verdict["ok"]:
+            raise RuntimeError(f"{kind} canary rejected")
+        settings = await asyncio.wait_for(self.state.read(), self.timeout)
+        if expected is not None and settings != expected:
+            raise RuntimeError("state drift during verification")
+        return settings
 
     @property
     def head(self):
@@ -97,6 +125,9 @@ class Loop:
         async with self.lock:
             tx, new = uuid.uuid4().hex, identity(target)
             changed = plan(self.version(base), target)
+            if self.state is None and self.db.execute("SELECT 1 FROM host_state LIMIT 1").fetchone():
+                raise RecoveryRequired("cannot bypass the state policy on an existing session")
+            saved = self._load_state(new) if self.state and kind == "restore" else None
             with self.db:
                 try:
                     self.db.execute("INSERT INTO pending VALUES(1,?)", (tx,))
@@ -110,9 +141,15 @@ class Loop:
             try:
                 await asyncio.wait_for(self.adapter.pause(), self.timeout)
                 await self._rpc("inspect", tx, base, base)
+                if self.state:
+                    prior = await asyncio.wait_for(self.state.read(), self.timeout)
+                    with self.db:
+                        self._save_state(base, prior)
                 try:
                     await self._rpc("prepare", tx, base, base, target)
                     await self._rpc("activate", tx, base, new)
+                    if self.state:
+                        updated = await self._check_state(tx, new, kind, changed, saved)
                 except (TimeoutError, asyncio.TimeoutError, ConnectionError):
                     raise  # delivery unknown, never race a late activation
                 except Exception as exc:
@@ -120,8 +157,12 @@ class Loop:
                     with self.db:
                         self._event(tx, "decide_abort", error=repr(exc))
                     await self._rpc("abort", tx, base, base)
+                    if self.state:
+                        await self._check_state(tx, base, "abort", changed, prior)
                 else:
                     with self.db:
+                        if self.state:
+                            self._save_state(new, updated)
                         self.db.execute("UPDATE head SET version=?", (new,))
                         self._event(tx, "decide_commit", version=new)
                     await self._rpc("commit", tx, base, new)
@@ -129,9 +170,11 @@ class Loop:
                 with self.db:
                     self._event(tx, "aborted" if failure else "committed")
                     self.db.execute("DELETE FROM pending")
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 with self.db:
                     self._event(tx, "recovery_required", error=repr(exc))
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
                 raise RecoveryRequired(f"keep traffic fenced, restart from {self.head}") from exc
             if failure:
                 raise failure
@@ -144,6 +187,11 @@ class Loop:
             if not row:
                 raise ValueError("no pending transaction")
             await self._rpc("inspect", row[0], self.head, self.head)
+            if self.db.execute("SELECT 1 FROM host_state LIMIT 1").fetchone():
+                if self.state is None:
+                    raise RecoveryRequired("restart requires host state verification")
+                await self._check_state(row[0], self.head, "restart",
+                                        list(self.version(self.head)["slots"]), self._load_state(self.head))
             with self.db:
                 self._event(row[0], "restart_confirmed", version=self.head)
                 self.db.execute("DELETE FROM pending WHERE tx=?", row)
