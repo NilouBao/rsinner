@@ -48,6 +48,12 @@ SGLang 0.5.21 的离线适配器使用独占的 `Session`。可分别指定 Atte
 
 ## vLLM-Ascend 接入原型
 
+### ACL Graph 解码图实测
+
+[单卡图更新与回滚实验](docs/aclgraph.md) 在 vLLM-Ascend 0.34.0rc1 V2 的 `FULL_DECODE_ONLY` 模式下，验证了 Attention、MLP、MoE 和联合变更。仅更新 Python 方法无法改变已捕获图。新候选需要重捕获整组解码图。缓存命中后可以切换已有图，回滚时复用原图。固定批量 1 和 2 的实测经过图内标记、真实回放次数及输出摘要核验。
+
+此实验使用单独的 `GraphExtension` 和固定输入，不会放宽通用 Eager 适配器的检查。动态批次、图外缓存、多卡并发与故障恢复仍需单独验证。
+
 ### 按实例绑定模型方法
 
 `WorkerExtension.rsi_install_methods(manifest)` 使用 `model_runner.get_model().named_modules()` 解析 `host.sites` 里的路径、类型和方法名。当前只接受单 Worker、Eager、禁用前缀缓存的配置，支持 `forward` 和 `compute_logits`。该入口与 `rsi_install` 二选一。宿主负责阻止并发准入、排空设备、清理其余可重用状态。每次切换后通过 `rsi_method_snapshot` 复查实际命中，尤其要确认输出投影是否经过目标方法。
@@ -105,6 +111,6 @@ if (len(rows) != world_size or {r["rank"] for r in rows} != adapter.ranks
 
 ## 当前边界
 
-不支持任意模块重载、图内替换、原生算子卸载、权重迁移、跨副本提交或自动重启。切勿将 ACL Graph、编译缓存、HCCL 拓扑等操作包装成普通工厂。在线并发流量隔离与多卡故障恢复仍需实测。
+不支持任意模块重载、已捕获图的原地改写、原生算子卸载、权重迁移、跨副本提交或自动重启。切勿将 ACL Graph、编译缓存、HCCL 拓扑等操作包装成普通工厂。在线并发流量隔离与多卡故障恢复仍需实测。
 
 参考 [vLLM Worker Extension](https://docs.vllm.ai/en/latest/api/vllm/config/parallel/)、[暂停语义](https://docs.vllm.ai/en/latest/training/async_rl/)、[ACL Graph](https://docs.vllm.ai/projects/ascend/en/main/developer_guide/Design_Documents/ACL_Graph.html)。

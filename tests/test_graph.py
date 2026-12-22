@@ -1,0 +1,86 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE
+from rsinner import Slots, identity
+from rsinner.graph_audit import validate_events
+
+
+class TestGraph(unittest.TestCase):
+    def test_select_restores_graph_and_backend_parameters(self):
+        state = Experiment.__new__(Experiment)
+        state.runner = SimpleNamespace()
+        state.backend = SimpleNamespace()
+        state.banks = {}
+        for label in ["old", "new"]:
+            manager = SimpleNamespace(graphs={1: object()}, run_fullgraph=lambda desc: desc+1)
+            state.banks[label] = Bank(manager, object())
+        for label in ["old", "new", "old"]:
+            state.select(label)
+            self.assertIs(state.backend._graph_params, state.banks[label].params)
+            self.assertEqual(state.runner.cudagraph_manager.run_fullgraph(1), 2)
+        self.assertEqual(state.banks["old"].replays, 2)
+        self.assertEqual(state.banks["new"].replays, 1)
+
+    def test_method_only_for_decode_shape(self):
+        state = Experiment.__new__(Experiment)
+        state.buckets = [1]
+        state.python_calls = {"attention": 0}
+        state.captures = {"attention": 0}
+        state.marks = {"attention": object()}
+        state.override = {"attention": lambda value, marker: "changed"}
+        fake = SimpleNamespace(npu=SimpleNamespace(is_current_stream_capturing=lambda: True))
+        with patch.dict("sys.modules", torch=fake):
+            wrapped = state.wrap("attention", lambda x: x)
+            x = SimpleNamespace(shape=(4, 8))
+            self.assertIs(wrapped(x), x)
+            self.assertEqual(wrapped(SimpleNamespace(shape=(1, 8))), "changed")
+        self.assertEqual(state.captures["attention"], 1)
+
+    def test_audit_rejects_stale_replay_and_output_drift(self):
+        host = dict(mode="FULL_DECODE_ONLY", bucket=1, sites={"attention": {}})
+        original, candidate = [dict(host=host, slots={"attention": dict(source=src, deps=[])})
+                               for src in (NATIVE, MARK)]
+        base, new = map(identity, (original, candidate))
+        versions = {base: original, new: candidate}
+        graphs = {base: [100], new: [200]}
+        counts = {base: 0, new: 0}
+        slots = Slots(0, original)
+        events = []
+        active = base
+
+        def record(stage):
+            counts[active] += 3
+            probe = dict(slots.rpc("inspect", None, None), stage=stage, shadow=stage=="python-only",
+                         tokens=[1, 2, 3, 4], hidden=active, graph=graphs[active], nparam=10,
+                         replays=counts[active], replay_delta=3, pointers="mock",
+                         python_delta={"attention": 0}, hits={"attention": 3 if active == new else 0})
+            events.append((stage, "evaluation", dict(version=active, metrics=dict(probe=probe))))
+
+        record("native")
+        record("python-only")
+        for stage, target in [("capture", new), ("restore", base), ("reuse", new), ("final", base)]:
+            tx = stage + "-attention"
+            events.append((tx, "apply" if target == new else "restore",
+                           dict(base=active, target=target, affected=["attention"])))
+            for op in ["inspect", "prepare", "activate", "commit"]:
+                if op == "commit":
+                    events.append((tx, "decide_commit", dict(version=target)))
+                row = slots.rpc(op, tx, active, versions[target] if op=="prepare" else None)
+                row["graph"] = graphs[row["version"]]
+                if op == "prepare":
+                    row["action"] = "recapture" if stage=="capture" else "reuse"
+                events.append((tx, op, dict(workers=[row])))
+            events.append((tx, "committed", {}))
+            active = target
+            record(tx)
+        self.assertEqual(validate_events(versions, base, events)["replays"], 18)
+        marker = events[9][2]["metrics"]["probe"]["hits"]
+        marker["attention"] = 0
+        with self.assertRaisesRegex(ValueError, "missing NPU marker"):
+            validate_events(versions, base, events)
+        marker["attention"] = 3
+        events[-1][2]["metrics"]["probe"]["tokens"][2] = 50
+        with self.assertRaisesRegex(ValueError, "token mismatch"):
+            validate_events(versions, base, events)
