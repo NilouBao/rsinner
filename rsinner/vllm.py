@@ -4,6 +4,16 @@ from .bindings import EagerBindings, weight_signature
 
 
 class WorkerExtension:
+    def rsi_watch(self):
+        from .discovery import SourceWatch
+        if hasattr(self, "_rsi_slots"):
+            raise RuntimeError("index original sources before binding")
+        self._rsi_watch = SourceWatch(self.model_runner.get_model())
+        return list(self._rsi_watch.index)
+
+    def rsi_scan(self, manifest):
+        return self._rsi_watch.scan(manifest)
+
     def rsi_discover(self, with_sources=False):
         from .discovery import inventory, source_index
         model = self.model_runner.get_model()

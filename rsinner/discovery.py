@@ -1,5 +1,6 @@
 """Shared execution point discovery and conservative source-to-slot planning."""
 import ast
+from difflib import SequenceMatcher
 import inspect
 from pathlib import Path
 import textwrap
@@ -147,3 +148,31 @@ def impact(index, edits, manifest):
             affected.append(name)
     return dict(direct=sorted(direct), affected=affected, unbound=missing,
                 unknown=unknown, requires_review=bool(unknown or missing or not direct))
+
+
+class SourceWatch:
+    """Compare indexed files with their pre-binding contents. Never import edited files."""
+    def __init__(self, model, *, backend="vllm"):
+        self.index = source_index(model, inventory(model, backend=backend))
+        files = {span["file"] for spec in self.index.values() for span in spec["spans"]}
+        self.originals = {file: Path(file).read_bytes().splitlines() for file in files}
+
+    def scan(self, manifest):
+        edits = []
+        for file, old in self.originals.items():
+            path = Path(file)
+            new = path.read_bytes().splitlines() if path.is_file() else []
+            if old == new:
+                continue
+            for operation, first, last, _, _ in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+                if operation == "equal":
+                    continue
+                if operation == "insert":
+                    # Insertion on a method boundary is ambiguous. Include both neighbours.
+                    edits.append((file, max(1, first), first+1))
+                else:
+                    edits.append((file, first+1, last))
+        result = impact(self.index, edits, manifest)
+        result.update(edits=edits, opaque=[k for k, s in self.index.items() if not s["spans"]])
+        result["requires_review"] = bool(result["opaque"] or (edits and result["requires_review"]))
+        return result

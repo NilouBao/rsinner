@@ -1,8 +1,11 @@
 import inspect
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
 import unittest
 from types import SimpleNamespace
 from rsinner import Loop
-from rsinner.discovery import impact, inventory, resolve, source_index
+from rsinner.discovery import impact, inventory, resolve, source_index, SourceWatch
 
 
 def scale(x):
@@ -51,3 +54,17 @@ class TestDiscovery(unittest.TestCase):
             loop.preview(loop.head, {**patch, k:"def build(d): return d['ffn']"})
         with self.assertRaisesRegex(ValueError, "duplicate"):
             resolve(self.sites, ["attention", k])
+
+    def test_file_scan_tracks_edit_without_exec(self):
+        with tempfile.TemporaryDirectory() as work:
+            copy = Path(work)/"helper.py"
+            copy.write_text("def project(x):\n    return x\n")
+            idx = {"attention:layers.0.self_attn": dict(path="layers.0.self_attn", method="forward",
+                   spans=[dict(file=str(copy), start=1, end=2)])}
+            with patch("rsinner.discovery.source_index", return_value=idx):
+                watch = SourceWatch(self.model)
+            self.assertFalse(watch.scan(self.manifest)["edits"])
+            copy.write_text("def project(x):\n    raise RuntimeError('do not run')\n")
+            report = watch.scan(self.manifest)
+            self.assertEqual(report["direct"], ["attention:layers.0.self_attn"])
+            self.assertFalse(report["requires_review"])

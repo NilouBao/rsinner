@@ -11,7 +11,7 @@ import threading
 import time
 from .bindings import EagerBindings, NATIVE, weight_signature
 from .control import Loop, RecoveryRequired
-from .discovery import inventory, source_index
+from .discovery import inventory, SourceWatch
 
 
 def discover(model, *, include_paths=False):
@@ -37,7 +37,10 @@ class Worker:
         if action == "discover":
             return discover(model, include_paths=True)
         if action == "sources":
-            return source_index(model, inventory(model, backend="sglang"))
+            self.watch = SourceWatch(model, backend="sglang")
+            return self.watch.index
+        if action == "scan":
+            return self.watch.scan(self.binding.slots.live[0])
         if action == "install":
             if self.binding is not None:
                 raise RuntimeError("already installed")
@@ -250,6 +253,12 @@ class Session:
 
     def apply(self, patch):
         return self._transaction(self._loop.apply, patch)
+
+    def scan(self):
+        self._check()
+        if self.sources is None:
+            raise RuntimeError("construct Session with index_sources=True")
+        return self._adapter.send("scan")
 
     def restore(self, version, *, verify=None):
         """Optionally require a host canary before returning the restored session."""
