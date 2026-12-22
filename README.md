@@ -6,6 +6,8 @@
 
 原有的[按批量重捕获与预热实验](docs/verified-updates.md)故意修改输出，保留为诊断对照。仅使用旧的 `StatePolicy` 或缺少安全策略的普通 `Loop` 会拒绝变更。只有明确设置 `diagnostic=True` 的实验可以不做严格验证，不得将其视为合格优化。
 
+[DeepSeek-V4.1-Flash 八卡实测](docs/dsv41-safety.md)记录了 vLLM-Ascend 图外插槽的五轮热更新、回滚、故障注入和离线复核方法。
+
 ## 快速验证
 
 在本目录运行
