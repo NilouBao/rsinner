@@ -1,5 +1,6 @@
 """AsyncLLM integration for a single externally drained eager replica."""
 from .runtime import Slots
+from .bindings import EagerBindings, weight_signature
 
 
 class WorkerExtension:
@@ -13,7 +14,36 @@ class WorkerExtension:
         return slots.rpc("inspect", None, None)
 
     def rsi_transition(self, *args):
+        if hasattr(self, "_rsi_binding"):
+            return self._rsi_binding.rpc(*args)
         return self._rsi_slots.rpc(*args)
+
+    def rsi_install_methods(self, manifest):
+        """Experimental, exclusive eager replica. Host must drain and reset request state."""
+        cfg = self.vllm_config
+        if hasattr(self, "_rsi_slots"):
+            raise RuntimeError("already installed")
+        if not cfg.model_config.enforce_eager or cfg.cache_config.enable_prefix_caching is not False:
+            raise RuntimeError("requires eager execution and prefix caching disabled")
+        if any(getattr(cfg.parallel_config, k) != 1 for k in (
+                "tensor_parallel_size", "pipeline_parallel_size", "data_parallel_size")):
+            raise RuntimeError("method binding validated only with a single worker")
+        model = self.model_runner.get_model()
+        modules = dict(model.named_modules())
+        sites = {}
+        for key, desc in manifest["host"]["sites"].items():
+            owner = modules[desc["path"]]
+            method = desc["method"]
+            if type(owner).__name__ != desc["type"] or method not in ("forward", "compute_logits"):
+                raise ValueError(f"{key}: unsupported model layout")
+            sites[key] = (owner, method)
+        weight_signature(model)
+        self._rsi_binding = EagerBindings(self.rank, manifest, sites, eager=True)
+        self._rsi_slots = self._rsi_binding.slots
+        return self.rsi_method_snapshot()
+
+    def rsi_method_snapshot(self):
+        return dict(self._rsi_binding.snapshot(), **weight_signature(self.model_runner.get_model()))
 
 
 class VLLMAdapter:

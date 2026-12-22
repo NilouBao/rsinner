@@ -40,7 +40,19 @@ initial 格式见 demo.py。host 由接入者填写框架版本、模型及权�
 - 提交前异常走 abort，恢复原执行表。提交决定和 head 在同一 SQLite 事务中落盘。提交后效果差时用 restore 创建反向变更，仍保留完整历史。Identity 只证明注册表版本，必须另做实际路径探针与精度验证。
 - 遇到 RecoveryRequired、进程崩溃或任务取消，外部调度器应保持流量隔离，停止旧进程组。读取 loop.version(loop.head)，用该清单初始化全新进程组，重连同一数据库，调用 await loop.confirm_restart() 核对所有 Rank 并解除事务锁，再由宿主恢复流量。该方法不能证明旧进程已退出。不要在未隔离的原组上清锁。
 
+## 前向执行点与 SGLang
+
+旧实验的 `lab2/plugin.py` 只接入采样入口。编辑磁盘上的 Attention、MoE 或 LM Head 实现后，常驻进程不会自动重新导入这些文件。新接口 `EagerBindings` 在常驻模型实例上绑定指定的方法，后续只切换执行表。每个方法可以调用原实现、包装原实现，或用签名和输出契约兼容的候选取代它。先绑定，再更新。
+
+SGLang 0.5.21 的离线适配器使用独占的 `Session`。可分别指定 Attention、MLP、MoE 与输出投影，支持联合事务和按版本恢复。详见[接入、实测与限制](docs/sglang.md)及[离线审计工具](rsinner/audit.py)。
+
 ## vLLM-Ascend 接入原型
+
+### 按实例绑定模型方法
+
+`WorkerExtension.rsi_install_methods(manifest)` 使用 `model_runner.get_model().named_modules()` 解析 `host.sites` 里的路径、类型和方法名。当前只接受单 Worker、Eager、禁用前缀缓存的配置，支持 `forward` 和 `compute_logits`。该入口与 `rsi_install` 二选一。宿主负责阻止并发准入、排空设备、清理其余可重用状态。每次切换后通过 `rsi_method_snapshot` 复查实际命中，尤其要确认输出投影是否经过目标方法。
+
+在下述 vLLM-Ascend 镜像内使用同一个随机 Qwen3MoE 小模型运行 `PYTHONPATH=/lab OMP_NUM_THREADS=2 VLLM_PLUGINS= HF_HUB_OFFLINE=1 python examples/vllm_methods_cpu.py`。真实 WorkerWrapperBase 注入扩展，CPU Transformers 负责前向。Attention、MoE、LM Head 分别置零后完整 logits 均有变化，三次恢复后均与基线逐元素相等。基线首 token 为 471，三次修改后分别为 585、471、0。MoE 修改未改变首 token。这里未验证 vLLM EngineCore、多卡或图模式下的前向方法替换。
 
 ### 镜像实验
 
