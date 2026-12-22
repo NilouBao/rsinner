@@ -69,6 +69,9 @@ class TestDiscovery(unittest.TestCase):
                         "slots": {f"{name}@{n}": self.manifest["slots"][name] for n in (1, 2)}}
             result = watch.scan(bucketed, revisions={copy: b"def project(x):\n    return 0\n"})
             self.assertEqual(result["direct"], [name+"@1", name+"@2"])
+            another = watch.scan(bucketed, revisions={copy: b"def project(x):\n    return 1\n"})
+            self.assertEqual(another["edits"], result["edits"])
+            self.assertNotEqual(another["digests"], result["digests"])
             self.assertFalse(watch.scan(self.manifest)["edits"])
             copy.write_text("def project(x):\n    raise RuntimeError('do not run')\n")
             report = watch.scan(self.manifest)

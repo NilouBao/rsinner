@@ -311,11 +311,22 @@ class GraphExtension:
                 model = self.model_runner.get_model()
                 sites = inventory(model)
                 return source_index(model, sites) if args and args[0] else sites
+            if op == "watch":
+                from .discovery import SourceWatch
+                require(not hasattr(self, "_rsi_graph"), "index sources before binding")
+                self._rsi_watch = SourceWatch(self.model_runner.get_model())
+                digest = {path: hashlib.sha256(b"\n".join(lines)).hexdigest()
+                          for path, lines in self._rsi_watch.originals.items()}
+                return dict(rank=self.rank, index=identity(self._rsi_watch.index), sources=identity(digest))
             if op in ("install", "install_group"):
                 require(not hasattr(self, "_rsi_graph"), "already installed")
                 self._rsi_graph = Experiment(self, *args, split=op=="install_group", **options)
                 return self._rsi_graph.manifest
             state = self._rsi_graph
+            if op == "scan":
+                require(state.slots.tx is None, "scan needs a stable version")
+                report = self._rsi_watch.scan(state.slots.live[0], revisions=options.get("revisions"))
+                return dict(rank=self.rank, version=state.active, report=report)
             if op == "snapshot":
                 return state.inspect()
             if op == "compile":

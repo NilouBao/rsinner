@@ -27,7 +27,7 @@ class GraphReplica:
     """Collective prepare vote before any rank enters an HCCL graph capture."""
     split_prepare = True
 
-    def __init__(self, engine, tp, sites, batch_size=1, **options):
+    def __init__(self, engine, tp, sites, batch_size=1, *, index_sources=False, **options):
         self._engine = engine
         self._owner = threading.get_ident()
         self.ranks = set(range(tp))
@@ -35,6 +35,11 @@ class GraphReplica:
         self.lost = False
         self._fault = None
         self._vote = None
+        self._indexed = index_sources
+        if index_sources:
+            baseline = self._collect("watch")
+            if len({(r["index"], r["sources"]) for r in baseline}) != 1:
+                raise RuntimeError("TP ranks disagree on original source files")
         manifests = self._rpc("install_group", sites, batch_size, **options)
         if (len(manifests) != tp or len({identity(m) for m in manifests}) != 1
                 or manifests[0]["host"]["tp"] != tp):
@@ -55,8 +60,8 @@ class GraphReplica:
             self.lost = self.fenced = True
             raise ConnectionError("collective delivery unknown, retire replica") from exc
 
-    def _collect(self, op):
-        rows = self._rpc(op)
+    def _collect(self, op, **options):
+        rows = self._rpc(op, **options)
         if len(rows) != len(self.ranks) or {r["rank"] for r in rows} != self.ranks:
             self.lost = self.fenced = True
             raise ConnectionError("partial collective")
@@ -64,6 +69,18 @@ class GraphReplica:
 
     def snapshots(self):
         return self._collect("snapshot")
+
+    def scan(self, *, revisions=None):
+        """Report affected layer/bucket slots. Never execute modified source files."""
+        if self.fenced or not self._indexed:
+            raise RuntimeError("scan requires index_sources=True and an idle replica")
+        rows = self._collect("scan", revisions=revisions)
+        if len({r["version"] for r in rows}) != 1:
+            self.lost = self.fenced = True
+            raise ConnectionError("split replica")
+        if len({identity(r["report"]) for r in rows}) != 1:
+            raise RuntimeError("TP ranks disagree on source changes")
+        return dict(rows[0]["report"], version=rows[0]["version"])
 
     def precompile(self, patch):
         """Cache immutable code objects only. Never run candidate factories here."""

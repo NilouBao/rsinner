@@ -18,6 +18,11 @@ from rsinner.replica_audit import audit
 Desc = namedtuple("Desc", "num_tokens")
 
 
+class FixtureLayer:
+    def forward(self, x):
+        return x * 1234
+
+
 class MockState(Experiment):
     def __init__(self, rank, granular):
         self.rank, self.split, self.failed = rank, True, False
@@ -25,7 +30,8 @@ class MockState(Experiment):
         self.limit, self.override = 3, None
         self.backend = SimpleNamespace(_graph_params=None)
         self.runner = SimpleNamespace()
-        host = dict(tp=2, sites={"attention": {}, "ffn": {}}, mode="FULL_DECODE_ONLY",
+        host = dict(tp=2, sites={"attention": dict(path="layers.0.self_attn", method="forward"),
+                                 "ffn": dict(path="layers.0.mlp", method="forward")}, mode="FULL_DECODE_ONLY",
                     bucket=2, granular=granular)
         self.manifest = dict(host=host, slots={f"{s}@{n}": dict(source=NATIVE, deps=[])
                                               for s in host["sites"] for n in [1, 2]})
@@ -92,6 +98,29 @@ class Engine:
 
 
 class TestProbeProtocol(unittest.IsolatedAsyncioTestCase):
+    def test_graph_source_consensus_is_read_only(self):
+        fake = SimpleNamespace(inference_mode=nullcontext, npu=SimpleNamespace(synchronize=lambda: None))
+        engine = Engine()
+        for w in engine.workers:
+            model = SimpleNamespace(named_modules=lambda: [("layers.0.self_attn", FixtureLayer())])
+            w.model_runner = SimpleNamespace(get_model=lambda: model)
+        with patch.dict("sys.modules", torch=fake):
+            link = GraphReplica(engine, 2, ["attention", "ffn"], 2, granular=True, index_sources=True)
+            self.assertEqual(link.scan()["version"], link.base)
+            self.assertFalse(link.scan()["edits"])
+            source = Path(__file__).read_bytes()
+            one = {__file__: source.replace(b"1234", b"4321", 1)}
+            two = {__file__: source.replace(b"1234", b"7654", 1)}
+            report = link.scan(revisions=one)
+            self.assertEqual(report["direct"], ["attention@1", "attention@2"])
+            other = link.scan(revisions=two)
+            self.assertEqual(other["edits"], report["edits"])
+            other.pop("version")
+            with patch.object(engine.workers[1]._rsi_watch, "scan", return_value=other):
+                with self.assertRaisesRegex(RuntimeError, "source changes"):
+                    link.scan(revisions=one)
+            self.assertTrue(all(r["version"] == link.base and not r["pending"] for r in link.snapshots()))
+
     def test_native_control_does_not_install_plugin(self):
         from unittest.mock import Mock
         engine = Mock()
