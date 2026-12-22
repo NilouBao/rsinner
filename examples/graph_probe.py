@@ -37,7 +37,7 @@ async def test(args, llm, params):
     sites = args.sites.split(",")
     manifest = link.rpc("install", sites, args.batch_size)
     print("SITES", json.dumps(manifest["host"]), flush=True)
-    loop = Loop(args.db, link, manifest, timeout=180)
+    loop = Loop(args.db, link, manifest, timeout=180, diagnostic=True)
     base = loop.head
     initial = link.rpc("snapshot")
     prompt = {"prompt_token_ids": [67, 23, 55, 11]}

@@ -76,6 +76,7 @@ class Bank:
         self.last_bucket = None
         self.recent = []
         self.dispatch = Counter()
+        self.stamps = {}
         self.graph_ids = [id(graph) for graph in manager.graphs.values()]
         self.by_size = {str(d.num_tokens): id(graph) for d, graph in manager.graphs.items()
                         if hasattr(d, "num_tokens")}
@@ -165,6 +166,8 @@ class Experiment:
         self.python_calls = dict.fromkeys(sites, 0)
         self.captures = dict.fromkeys(sites, 0)
         self.marks = {s: torch.zeros(1, device="npu", dtype=torch.float32) for s in sites}
+        self.serial = 0
+        self.proofs = {}
         for site, owner in self.owners.items():
             owner.forward = self.bindings[site] = self.wrap(site, owner.forward)
 
@@ -186,7 +189,11 @@ class Experiment:
                 if self.split:
                     self.seen.add(slot)
             table = self.override if self.override is not None else self.slots.live[1]
-            return table[slot](result, self.marks[site])
+            value = table[slot](result, self.marks[site])
+            if self.split and self.proofs:
+                # Instrument outside candidate code. A stale graph adds a different constant.
+                self.proofs[slot].add_(self.serial)
+            return value
         return forward
 
     def select(self, key):
@@ -226,6 +233,8 @@ class Experiment:
             self.backend.set_graph_params(shadow.capture_sizes)
             self.override = table
             self.capture_window = True
+            self.serial += 1
+            require(self.serial < 2**22, "capture stamp exhausted")
             self.seen = set()
             with set_current_vllm_config(self.cfg):
                 self.runner.capture_model()
@@ -238,6 +247,10 @@ class Experiment:
             else:
                 require(all(self.captures[s] > before[s] for s in changed), "changed path not captured")
             self.banks[version] = Bank(shadow, self.backend.get_graph_params())
+            if self.proofs:
+                stamps = dict(self.banks[original].stamps)
+                stamps.update({b: self.serial for b in sizes})
+                self.banks[version].stamps = stamps
         except BaseException:
             self.failed = True  # device state may be indeterminate after capture failure
             raise
@@ -276,6 +289,24 @@ class Experiment:
         require(row["version"] == self.active, "graph and Python version disagree")
         row.update(graph=self.banks[self.active].graph_ids, graph_map=self.banks[self.active].by_size,
                    worker_ms=(time.perf_counter()-start)*1000)
+        return row
+
+    def evidence(self, batch, start):
+        import torch
+        from .safety import output_digest
+        from .runtime import plan
+        bank = self.banks[self.active]
+        if start:
+            for value in self.proofs.values():
+                value.zero_()
+            torch.npu.synchronize()
+        row = self.inspect()
+        row["stamp"] = bank.stamps.get(batch, 0)
+        row["requires_capture"] = any(k.endswith(f"@{batch}")
+                                      for k in plan(self.manifest, self.slots.live[0]))
+        row["proofs"] = {k: v.item() for k,v in self.proofs.items()}
+        if not start:
+            row["all_hidden"] = output_digest(bank.manager.hidden_states[:batch])
         return row
 
     def inspect(self):
@@ -323,6 +354,15 @@ class GraphExtension:
                 self._rsi_graph = Experiment(self, *args, split=op=="install_group", **options)
                 return self._rsi_graph.manifest
             state = self._rsi_graph
+            if op == "resources":
+                from .safety import model_digest
+                if not state.proofs:
+                    require(state.serial == 0, "cannot certify previously uninstrumented graph banks")
+                    state.proofs = {k: torch.zeros(1, device="npu", dtype=torch.float32)
+                                    for k in state.manifest["slots"]}
+                return dict(rank=state.rank, content=model_digest(state.model), **weight_signature(state.model))
+            if op == "evidence":
+                return state.evidence(**options)
             if op == "scan":
                 require(state.slots.tx is None, "scan needs a stable version")
                 report = self._rsi_watch.scan(state.slots.live[0], revisions=options.get("revisions"))

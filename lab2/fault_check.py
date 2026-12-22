@@ -29,7 +29,7 @@ async def check(path):
     result = dict(backend='local CPU simulation', workers=N, files=hashes,
                   timestamp=dt.datetime.now(dt.timezone.utc).isoformat(), checks=[])
     engine = Local(INITIAL, N)
-    loop = Loop(path, engine, INITIAL)
+    loop = Loop(path, engine, INITIAL, diagnostic=True)
     base = loop.head
 
     async def verify(label, head, expected, last):
@@ -54,7 +54,7 @@ async def check(path):
         assert await verify('apply_2', second, 4, 'committed') == pids
         # Reopen the controller from disk before restoring an intermediate version.
         loop.db.close()
-        loop = Loop(path, engine, INITIAL)
+        loop = Loop(path, engine, INITIAL, diagnostic=True)
         assert loop.head == second
         assert await loop.restore(second, first) == first
         assert await verify('restore_intermediate', first, 15, 'committed') == pids
@@ -105,7 +105,7 @@ async def check(path):
         loop.db.close()
         engine = Local(snapshot, N)
         await engine.pause()
-        loop = Loop(path, engine, INITIAL)
+        loop = Loop(path, engine, INITIAL, diagnostic=True)
         try:
             await loop.restore(first, base)
         except RecoveryRequired:

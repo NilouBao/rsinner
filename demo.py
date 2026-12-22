@@ -1,7 +1,7 @@
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from rsinner import Loop
+from rsinner import Loop, Rejected
 from rsinner.local import Local
 
 
@@ -17,15 +17,22 @@ PATCH = {"kernel": "def build(d): return lambda x: x + 3"}
 async def main():
     with TemporaryDirectory() as path:
         engine = Local(INITIAL)
-        loop = Loop(Path(path) / "demo.sqlite", engine, INITIAL)
+        checks = [("forward", [5]), ("forward", [-3]), ("unused", [-7])]
+        loop = Loop(Path(path) / "demo.sqlite", engine, INITIAL, state=engine.policy(checks))
         try:
             base = loop.head
             print("base", base[:12], await engine.call("forward", 5))
             print("affected", loop.preview(base, PATCH)[1])
-            new = await loop.apply(base, PATCH)
+            try:
+                await loop.apply(base, PATCH)
+            except Rejected as exc:
+                print("blocked", exc)
+            else:
+                raise RuntimeError("incorrect candidate accepted")
+            new = await loop.apply(base, {"kernel": "def build(d): return lambda x: 1 + x"})
             outputs = await engine.call("forward", 5)
             print("candidate", new[:12], outputs)
-            loop.record(new, outputs=outputs, accepted=False)
+            await loop.certify(new, outputs=outputs)
             restored = await loop.restore(new, base)
             print("restored", restored[:12], await engine.call("forward", 5))
             print([e["phase"] for e in loop.history()])

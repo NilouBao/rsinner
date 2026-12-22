@@ -27,7 +27,7 @@ class TestAudit(unittest.IsolatedAsyncioTestCase):
             async def broadcast(self, *args):
                 return [slots.rpc(*args)]
 
-        loop = Loop(path, Link(), manifest)
+        loop = Loop(path, Link(), manifest, diagnostic=True)
         self.addCleanup(loop.db.close)
         base = loop.head
 

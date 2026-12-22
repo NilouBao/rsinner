@@ -2,11 +2,13 @@
 import asyncio
 import multiprocessing as mp
 import threading
-from .runtime import Slots
+from .runtime import Slots, encode, identity
+from .safety import SafetyPolicy
 
 
 def _worker(conn, rank, initial):
-    slots = Slots(rank, initial)
+    counts = dict.fromkeys(initial["slots"], 0)
+    slots = Slots(rank, initial, counts=counts)
     while True:
         request = conn.recv()
         if request is None:
@@ -15,7 +17,13 @@ def _worker(conn, rank, initial):
         try:
             if fail and op == "activate":
                 raise RuntimeError(f"injected {op} failure before switch on rank {rank}")
-            result = slots.call(*args) if op == "call" else slots.rpc(op, *args)
+            if op == "probe":
+                before = counts.copy()
+                outputs = {str(i): slots.call(name, *values) for i, (name, values) in enumerate(args)}
+                result = dict(rank=rank, version=identity(slots.live[0]), outputs=outputs,
+                              hits={k: v-before[k] for k,v in counts.items()})
+            else:
+                result = slots.call(*args) if op == "call" else slots.rpc(op, *args)
             if fail:
                 raise RuntimeError(f"injected {op} failure on rank {rank}")
             conn.send((True, result))
@@ -81,3 +89,16 @@ class Local:
         if self.paused:
             raise RuntimeError("engine paused")
         return await asyncio.to_thread(self._send, "call", args)
+
+    def policy(self, cases, **options):
+        """Fixed stateless CPU inputs. Collect hits on the nested dependency calls too."""
+        import json
+        fixed = json.loads(encode(cases))
+        if not fixed:
+            raise ValueError("provide at least one case")
+        async def replay(version):
+            if not self.paused:
+                raise RuntimeError("unfenced validation")
+            return await asyncio.to_thread(self._send, "probe", fixed)
+        return SafetyPolicy(suite=fixed, replay=replay, snapshot=lambda: {"stateless": True},
+                            invalidate=lambda _: self.paused, **options)

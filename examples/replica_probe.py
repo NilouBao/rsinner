@@ -80,7 +80,7 @@ async def exercise(args, engine, params):
         last_check += elapsed
         return dict(ok=not reject, injected=reject, samples=samples, verify_ms=elapsed)
 
-    loop = Loop(args.db, link, link.manifest, timeout=180, state=link.policy(verify))
+    loop = Loop(args.db, link, link.manifest, timeout=180, state=link.policy(verify), diagnostic=True)
     base = link.base
     loop.record(base, native=observe(base, link.manifest["slots"]), inventory=inventory[0],
                 initial=link.initial, vllm=version("vllm"), ascend=version("vllm-ascend"))

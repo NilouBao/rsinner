@@ -45,7 +45,7 @@ class TestReplica(unittest.IsolatedAsyncioTestCase):
                 return rows
 
         self.adapter = Replica()
-        self.loop = Loop(":memory:", self.adapter, INITIAL)
+        self.loop = Loop(":memory:", self.adapter, INITIAL, diagnostic=True)
         self.addCleanup(self.loop.db.close)
         self.base = self.loop.head
 

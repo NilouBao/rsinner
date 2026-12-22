@@ -61,6 +61,15 @@ class WorkerExtension:
     def rsi_method_snapshot(self):
         return dict(self._rsi_binding.snapshot(), **weight_signature(self.model_runner.get_model()))
 
+    def rsi_resources(self):
+        from .safety import model_digest
+        self._rsi_binding.check()
+        model = self.model_runner.get_model()
+        return dict(content=model_digest(model), **weight_signature(model))
+
+    def rsi_trace(self, start):
+        return self._rsi_binding.trace_start() if start else self._rsi_binding.trace_end()
+
 
 class VLLMAdapter:
     def __init__(self, engine, ranks, gate):
@@ -78,3 +87,25 @@ class VLLMAdapter:
     async def resume(self):
         await self.engine.resume_generation()
         await self.gate.open()
+
+    def verified_policy(self, suite, internal_request, invalidate):
+        """Eager method bindings. Host provides a private request path while ingress is closed."""
+        from .safety import SafetyPolicy
+        async def resources():
+            rows = await self.engine.collective_rpc("rsi_resources", args=())
+            if len(rows) != 1 or self.ranks != {0}:
+                raise ConnectionError("one Eager worker required")
+            return rows[0]
+
+        async def replay(version):
+            if await self.engine.collective_rpc("rsi_trace", args=(True,)) != [True]:
+                raise ConnectionError("trace setup failed")
+            try:
+                result = await internal_request()
+            except Exception as exc:
+                raise ConnectionError("private request failed") from exc
+            rows = await self.engine.collective_rpc("rsi_trace", args=(False,))
+            for row in rows:
+                row["outputs"] = {"layers": row["outputs"], "model": result}
+            return rows
+        return SafetyPolicy(suite=suite, snapshot=resources, invalidate=invalidate, replay=replay)

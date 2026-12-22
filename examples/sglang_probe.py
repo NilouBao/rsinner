@@ -40,7 +40,7 @@ def main():
         opts["language_only"] = True
     opts.update(args.options)
     model_id = "synthetic-Qwen3Moe" if args.synthetic else "Qwen3.5-4B"
-    session = Session(args.model, args.db, model_id=model_id, **opts)
+    session = Session(args.model, args.db, model_id=model_id, diagnostic=True, **opts)
     try:
         print("SITES", session.sites, flush=True)
         if not {"attention", "lm_head", "moe" if args.synthetic else "mlp"} <= session.sites.keys():

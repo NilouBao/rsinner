@@ -13,7 +13,7 @@ class TestLoop(unittest.IsolatedAsyncioTestCase):
         self.path = Path(tmp.name) / "db.sqlite"
         self.engine = Local(INITIAL)
         self.addCleanup(self.engine.close)
-        self.loop = Loop(self.path, self.engine, INITIAL)
+        self.loop = Loop(self.path, self.engine, INITIAL, diagnostic=True)
         self.addCleanup(self.loop.db.close)
         self.base = self.loop.head
 
@@ -53,7 +53,7 @@ class TestLoop(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(self.base, self.loop.head)
         replacement = Local(self.loop.version(self.loop.head))
         self.addCleanup(replacement.close)
-        loop = Loop(self.path, replacement, INITIAL)
+        loop = Loop(self.path, replacement, INITIAL, diagnostic=True)
         self.addCleanup(loop.db.close)
         with self.assertRaises(RecoveryRequired):
             await loop.restore(loop.head, self.base)
