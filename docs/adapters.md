@@ -1,0 +1,79 @@
+# 宿主框架接入与历史实验
+
+从仓库根目录执行示例。控制器和所有 Worker 需安装同一版本。以下历史记录涵盖能改变输出的诊断实验，不能据此判断精度。等价更新的测试入口见[安全模式](safety.md)。通用图重捕获与 DeepSeek 图外插槽是不同的接入方式。
+
+## 前向执行点与 SGLang
+
+旧实验的 `lab2/plugin.py` 只接入采样入口。编辑磁盘上的 Attention、MoE 或 LM Head 实现后，常驻进程不会自动重新导入这些文件。新接口 `EagerBindings` 在常驻模型实例上绑定指定的方法，后续只切换执行表。每个方法可以调用原实现、包装原实现，或用签名和输出契约兼容的候选取代它。先绑定，再更新。
+
+SGLang 0.5.21 的离线适配器使用独占的 `Session`。可分别指定 Attention、MLP、MoE 与输出投影，支持联合事务和按版本恢复。详见[接入、实测与限制](sglang.md)及[离线审计工具](../rsinner/audit.py)。
+
+## vLLM-Ascend 接入原型
+
+### ACL Graph 解码图实测
+
+[双卡图更新与回滚实验](verified-updates.md) 在 vLLM-Ascend 0.34.0rc1 V2 的 `FULL_DECODE_ONLY` 模式下，支持按解码批量 1、2 选择性重捕获、预热、复用和回滚。Qwen3.5-4B 和两种随机 MoE 模型的 TP=2 实验覆盖了准备失败、部分激活、验证拒绝。EP 开启后基线失败，这组图内实验未通过 EP 基线。八卡 EP 图外实验见 [DS4.1](dsv41-safety.md)。
+
+[原单卡实验](aclgraph.md) 采用整组重捕获。仅更新 Python 方法无法改变已捕获图。两种实验使用独立的 `GraphExtension` 和固定输入，均在模块返回的张量上插入候选操作。通用 Eager 适配器仍拒绝图模式。动态批次、跨请求缓存、并发负载和设备故障恢复仍需单独验证。
+
+### 按实例绑定模型方法
+
+`WorkerExtension.rsi_install_methods(manifest)` 使用 `model_runner.get_model().named_modules()` 解析 `host.sites` 里的路径、类型和方法名。当前只接受单 Worker、Eager、禁用前缀缓存的配置，支持 `forward` 和 `compute_logits`。该入口与 `rsi_install` 二选一。宿主负责阻止并发准入、排空设备、清理其余可重用状态。每次切换后通过 `rsi_method_snapshot` 复查实际命中，尤其要确认输出投影是否经过目标方法。
+
+在下述 vLLM-Ascend 镜像内使用同一个随机 Qwen3MoE 小模型运行 `PYTHONPATH=/lab OMP_NUM_THREADS=2 VLLM_PLUGINS= HF_HUB_OFFLINE=1 python examples/vllm_methods_cpu.py`。真实 WorkerWrapperBase 注入扩展，CPU Transformers 负责前向。Attention、MoE、LM Head 分别置零后完整 logits 均有变化，三次恢复后均与基线逐元素相等。基线首 token 为 471，三次修改后分别为 585、471、0。MoE 修改未改变首 token。这里未验证 vLLM EngineCore、多卡或图模式下的前向方法替换。
+
+### 镜像实验
+
+镜像 `quay.io/ascend/vllm-ascend:v0.34.0rc1-a5-openeuler`，镜像 ID 前缀 `d85708de25c6`，vLLM 0.34.0+empty，vllm-ascend 0.34.0rc1。将实验工程映射到 /lab，Qwen3.5-4B 只读映射到 /model。
+
+| 阶段 | token ID | 执行点累计调用数 | 控制端耗时 |
+|---|---:|---:|---:|
+| 基线 | 11 | 1 | — |
+| 替换 | 42 | 2 | 3.085 ms |
+| 回滚 | 11 | 3 | 2.908 ms |
+
+CPU 实验中 PID 和 723 个参数张量的地址摘要保持一致。真实 vLLM WorkerWrapperBase.init_worker 将扩展注入自定义 CPU Worker，模型前向由 Transformers 完成。直接调用 Worker 方法，未经过 EngineCore 传输。候选主动提高 token 42 的 logit 用来验证路径命中。该数字不衡量优化收益。时间不含模型加载和推理，不能外推到 NPU。
+
+在上述无设备容器内用 `PYTHONPATH=/lab OMP_NUM_THREADS=4 VLLM_PLUGINS= HF_HUB_OFFLINE=1 python examples/cpu_probe.py` 重现。需要只读挂载宿主驱动库供 torch_npu 导入。单卡脚本 [npu_probe.py](../examples/npu_probe.py) 使用离线 LLM.generate 与 collective_rpc，仅适用于独占的同步实验进程。运行前必须在节点取得有效租约并确认设备空闲。
+
+### 多进程采样热更实验
+
+独立实验适配器见 [lab2/drive.py](../lab2/drive.py) 和 [lab2/plugin.py](../lab2/plugin.py)。在单请求、8 × Ascend 950DT 上用 DeepSeek V4.1-Flash 进行 158 次候选下发和 59 次显式恢复。切换位于图外的采样入口。43 次恢复有后续请求，其余 16 次仅确认执行表和版本。只验证了已接入的候选分支。实验脚本与离线报告工具依赖指定模型、镜像和原始记录，仓库不包含模型、输入、原始日志、节点预约脚本及实验数据库。
+
+### 在线异步适配器
+
+仅针对单副本、显式 Eager、可控入口的 AsyncLLM。测试使用模拟接口。部署前固定 vLLM、vllm-ascend、CANN 和模型版本，确认 Worker 的 rank、model_runner、vllm_config 以及暂停期间 collective_rpc 可用性。
+
+1. 在控制端和所有 Worker 上安装本包（pip install .）。构造引擎时指定 worker_extension_cls="rsinner.vllm.WorkerExtension" 和 enforce_eager=True。
+2. 在目标 ModelRunner 选一个无状态 Python 策略，例如预填充分块选择。为其注册名为 choose_chunk 的执行点，baseline 工厂返回现有等价逻辑。在调用处保留启动预热的默认路径，安装完成后通过注册表调用。示意如下。
+
+```python
+slots = getattr(self, "rsi_slots", None)
+if slots is None:
+    chunk = original_choose_chunk(length, limit)
+else:
+    chunk = slots.call("choose_chunk", length, limit)
+```
+
+3. 初始安装在无流量时进行。gate 是宿主实现的入口管理器，需提供异步 close_and_drain、assert_idle_and_synchronize 和 open。确保队列、流式请求、所有 Rank 的 NPU 流及通信都已完成。仅暂停调度不能保证这些条件。
+
+```python
+from rsinner import Loop
+from rsinner.vllm import VLLMAdapter
+
+adapter = VLLMAdapter(engine, range(world_size), gate)
+# 仅说明安装过程。实际更新需要宿主实现适用于这个执行点的 SafetyPolicy。
+loop = Loop("ascend.sqlite", adapter, initial, state=host_policy)
+rows = await engine.collective_rpc("rsi_install", args=(loop.version(loop.head),))
+if (len(rows) != world_size or {r["rank"] for r in rows} != adapter.ranks
+        or any(r["version"] != loop.head for r in rows)):
+    raise RuntimeError("installation incomplete, keep traffic closed")
+```
+
+4. 确认基线实际命中执行点，做一次可观测的等价替换，检查各 Rank 调用计数、输出、PID、权重地址、NPU 内存和耗时，再恢复基线。Worker 扩展本身不会自动改写模型调用路径。RPC 外层超时应短于平台任务超时，超时后需由宿主隔离旧进程。
+
+## 当前边界
+
+不支持任意模块重载、已捕获图的原地改写、原生算子卸载、权重迁移、跨副本提交或自动重启。切勿将 ACL Graph、编译缓存、HCCL 拓扑等操作包装成普通工厂。在线并发流量隔离与多卡故障恢复仍需实测。
+
+参考 [vLLM Worker Extension](https://docs.vllm.ai/en/latest/api/vllm/config/parallel/)、[暂停语义](https://docs.vllm.ai/en/latest/training/async_rl/)、[ACL Graph](https://docs.vllm.ai/projects/ascend/en/main/developer_guide/Design_Documents/ACL_Graph.html)。

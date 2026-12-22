@@ -4,6 +4,12 @@ __pycache__/
 build/
 dist/
 .venv/
+.pytest_cache/
+.coverage
+*.records
+.DS_Store
+.idea/
+.vscode/
 results/
 *.log
 *.py[cod]
