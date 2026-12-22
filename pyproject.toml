@@ -7,14 +7,6 @@ name = "rsinner"
 version = "0.1.0"
 requires-python = ">=3.10"
 description = "Transactional experimentation for resident inference workers"
-readme = "README.md"
-keywords = ["inference", "hot-reload", "rollback", "vllm", "sglang"]
-
-[project.urls]
-Repository = "https://github.com/NilouBao/rsinner"
-Documentation = "https://github.com/NilouBao/rsinner#readme"
-Issues = "https://github.com/NilouBao/rsinner/issues"
-Changelog = "https://github.com/NilouBao/rsinner/blob/main/CHANGELOG.md"
 
 [tool.setuptools]
 packages = ["rsinner"]

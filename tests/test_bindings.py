@@ -46,7 +46,7 @@ class TestBinding(unittest.TestCase):
             async def resume(self): pass
             async def broadcast(self, *args):
                 return [binding.rpc(*args)]
-        loop = Loop(":memory:", Link(), manifest, diagnostic=True)
+        loop = Loop(":memory:", Link(), manifest)
         self.addCleanup(loop.db.close)
         base = loop.head
         new = asyncio.run(loop.apply(base, {"attn": PATCH}))

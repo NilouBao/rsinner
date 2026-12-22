@@ -51,7 +51,7 @@ class TestState(unittest.IsolatedAsyncioTestCase):
 
         self.policy = StatePolicy(snapshot=lambda: self.live, install=apply_state,
                                   invalidate=invalidate, verify=verify)
-        self.loop = Loop(":memory:", self.adapter, INITIAL, state=self.policy, diagnostic=True)
+        self.loop = Loop(":memory:", self.adapter, INITIAL, state=self.policy)
         self.addCleanup(self.loop.db.close)
         self.base = self.loop.head
 

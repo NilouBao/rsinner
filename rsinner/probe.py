@@ -64,7 +64,7 @@ class Offline:
 
 async def experiment(rpc, generate, host, path):
     initial = {"host": host, "slots": {"post_logits": {"deps": [], "source": BASE}}}
-    loop = Loop(path, Offline(rpc), initial, diagnostic=True)
+    loop = Loop(path, Offline(rpc), initial)
     base = loop.head
     before, = rpc("rsi_bind", (initial,))
     results = []

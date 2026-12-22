@@ -80,20 +80,16 @@ Worker 明确返回的失败与失联采用不同路径。已知的单 Rank 失�
 
 ## 5. 将准备开销移到空闲窗口
 
-下例使用新的[严格验证策略](safety.md)。旧实验中的置零候选只用于诊断，严格模式会拒绝它。
-
 ```python
 from rsinner import Loop
 from rsinner.replica import GraphReplica
 replica = GraphReplica(engine, 2, ["attention", "ffn"], batch_size=2, max_banks=3)
-loop = Loop("new.sqlite", replica, replica.manifest, state=replica.verified_policy(), timeout=180)
+loop = Loop("new.sqlite", replica, replica.manifest, state=replica.policy(verify))
 base = loop.head
-patch = {"attention@1": "def build(d): return lambda x, marker: x + 0."}
 replica.precompile(patch)
 target = await loop.prewarm(base, patch)
 assert loop.head == base
-applied = await loop.apply(base, patch)
-assert applied == target
+assert await loop.apply(base, patch) == target
 await loop.restore(target, base)
 ```
 

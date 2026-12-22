@@ -19,7 +19,6 @@ class EagerBindings:
             raise ValueError("sites and manifest must match")
         self.slots = Slots(rank, manifest)
         self.calls = Counter({name: 0 for name in sites})
-        self.trace = None
         self.signals = {}
         self.bound = []
         targets = set()
@@ -48,12 +47,6 @@ class EagerBindings:
         def invoke(*args, **kwargs):
             result = self.slots.call(name, original, record, *args, **kwargs)
             self.calls[name] += 1
-            if self.trace is not None:
-                from .safety import output_digest, Rejected
-                try:
-                    self.trace[name].append(output_digest(result))
-                except Rejected as exc:
-                    self.trace[name].append({"invalid": str(exc)})
             return result
         invoke._rsinner_slot = name
         return invoke
@@ -87,21 +80,6 @@ class EagerBindings:
 
     def snapshot(self):
         return dict(self.rpc("inspect", None, None), calls=dict(self.calls), signals=dict(self.signals))
-
-    def trace_start(self):
-        self.check()
-        if self.trace is not None:
-            raise RuntimeError("trace already active")
-        self.trace = {k: [] for k in self.calls}
-        return True
-
-    def trace_end(self):
-        trace, self.trace = self.trace, None
-        if trace is None:
-            raise RuntimeError("no active trace")
-        row = self.snapshot()
-        return dict(rank=row["rank"], version=row["version"], hits={k: len(v) for k,v in trace.items()},
-                    outputs={k: v for k,v in trace.items() if v})
 
 
 def weight_signature(model):

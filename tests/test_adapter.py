@@ -36,7 +36,7 @@ class TestAdapter(unittest.IsolatedAsyncioTestCase):
             async def resume(self): pass
             async def broadcast(self, *args):
                 return [worker.rsi_transition(*args)]
-        loop = Loop(":memory:", Adapter(), initial, diagnostic=True)
+        loop = Loop(":memory:", Adapter(), initial)
         self.addCleanup(loop.db.close)
         base = loop.head
         self.assertEqual(snap["version"], base)
@@ -80,7 +80,7 @@ class TestAdapter(unittest.IsolatedAsyncioTestCase):
             async def resume_generation(self):
                 events.append("resume")
 
-        loop = Loop(":memory:", VLLMAdapter(Engine(), [0], Gate()), INITIAL, diagnostic=True)
+        loop = Loop(":memory:", VLLMAdapter(Engine(), [0], Gate()), INITIAL)
         self.addCleanup(loop.db.close)
         await loop.apply(loop.head, PATCH)
         self.assertEqual(worker.model_runner.rsi_slots.call("forward", 5), 16)

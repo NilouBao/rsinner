@@ -157,24 +157,12 @@ class SourceWatch:
     """Compare indexed files with their pre-binding contents. Never import edited files."""
     def __init__(self, model, *, backend="vllm"):
         self.index = source_index(model, inventory(model, backend=backend))
-        # Indexers can supply Windows short paths or paths through a junction.
-        # Use the same resolved filename for overlay keys and impact ranges.
-        files = set()
-        for spec in self.index.values():
-            for span in spec["spans"]:
-                span["file"] = str(Path(span["file"]).resolve())
-                files.add(span["file"])
+        files = {span["file"] for spec in self.index.values() for span in spec["spans"]}
         self.originals = {file: Path(file).read_bytes().splitlines() for file in sorted(files)}
 
     def scan(self, manifest, *, revisions=None):
         """Check disk, optionally overlaying proposed file contents supplied as bytes."""
-        normalized = {}
-        for name, source in (revisions or {}).items():
-            key = str(Path(name).resolve())
-            if key in normalized and normalized[key] != source:
-                raise ValueError("conflicting revisions for the same file")
-            normalized[key] = source
-        revisions = normalized
+        revisions = {str(Path(k).resolve()): v for k, v in (revisions or {}).items()}
         if revisions.keys() - self.originals.keys():
             raise ValueError("revision outside indexed files")
         edits = []

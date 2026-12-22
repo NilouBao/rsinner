@@ -1,6 +1,5 @@
 """Trusted, stateless eager functions. The host owns all mutable resources."""
 import hashlib
-import inspect
 import json
 import os
 import uuid
@@ -43,7 +42,7 @@ def compile_slot(name, source):
     return compile(source, f"<slot:{name}>", "exec")
 
 
-def build(manifest, names, live, counts=None):
+def build(manifest, names, live):
     table = live.copy()
     for name in names:
         spec = manifest["slots"][name]
@@ -52,38 +51,16 @@ def build(manifest, names, live, counts=None):
         fn = ns["build"]({key: table[key] for key in spec["deps"]})
         if not callable(fn):
             raise TypeError(name)
-        if name in live:
-            previous = inspect.signature(live[name])
-            candidate = inspect.signature(fn)
-            params = list(previous.parameters.values())
-            if not any(p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL) for p in params):
-                for optional in (False, True):
-                    active = [p for p in params if optional or p.default is p.empty]
-                    candidate.bind(*[None for p in active if p.kind != p.KEYWORD_ONLY],
-                                   **{p.name: None for p in active if p.kind == p.KEYWORD_ONLY})
-        if counts is not None:
-            fn = _counted(fn, name, counts)
         table[name] = fn
     return manifest, table
 
 
-def _counted(fn, name, counts):
-    from functools import wraps
-    @wraps(fn)
-    def invoke(*args, **kwargs):
-        result = fn(*args, **kwargs)
-        counts[name] += 1
-        return result
-    return invoke
-
-
 class Slots:
-    def __init__(self, rank, manifest, *, counts=None):
+    def __init__(self, rank, manifest):
         self.rank = rank
         self.worker = uuid.uuid4().hex
         manifest = json.loads(encode(manifest))
-        self.counts = counts
-        self.live = build(manifest, order(manifest), {}, counts)
+        self.live = build(manifest, order(manifest), {})
         self.tx = self.previous = self.staged = None
 
     def call(self, name, *args, **kwargs):
@@ -94,7 +71,7 @@ class Slots:
         if op == "prepare":
             if not tx or self.tx or current != base:
                 raise RuntimeError("busy or stale worker")
-            self.staged = build(candidate, plan(self.live[0], candidate), self.live[1], self.counts)
+            self.staged = build(candidate, plan(self.live[0], candidate), self.live[1])
             self.previous, self.tx = self.live, tx
         elif op == "abort":
             if tx and self.tx == tx:

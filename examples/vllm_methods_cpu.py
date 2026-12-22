@@ -73,7 +73,7 @@ async def main(path):
     manifest = {"host": {"sites": sites, "model": "synthetic-Qwen3Moe", "device": "cpu"},
                 "slots": {k: {"source": NATIVE, "deps": []} for k in sites}}
     baseline = worker.rsi_install_methods(manifest)
-    loop = Loop(":memory:", Link(worker), manifest, diagnostic=True)
+    loop = Loop(":memory:", Link(worker), manifest)
     base = loop.head
 
     @torch.inference_mode()

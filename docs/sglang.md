@@ -15,7 +15,7 @@
 1. 常驻 Engine 启动一个本地调度进程。使用 Engine 的启动钩子，在这个子进程的 `Scheduler.ingest_requests` 上接入私有 Pipe。宿主源文件不变。控制器只支持单线程、同步、非流式的独占调用。
 2. 调度循环等最后一个 batch 清理完毕，再处理控制消息。切换前同步设备、清理前缀和循环状态缓存、再次同步。保持权重驻留。每次变更都清缓存，包含只改 LM Head 的情况。
 3. 每个实例方法只绑定一次。候选工厂接收依赖并返回 `fn(original, record, *args, **kwargs)`。prepare 构建受影响节点，activate 一次交换整张执行表，控制器持久化提交决定后才确认 commit。已知构建失败走 abort。评测未通过则以 restore 新建反向事务。
-4. 当前默认使用[严格验证](safety.md)。会话在放行前重放固定请求，核对已绑定层的张量摘要、token、权重和注册缓冲区。默认关闭 Radix Cache。校验未能恢复时会阻止后续调用，需从可信状态重建会话。旧式 `verify=` 回调只适用于显式诊断模式。下方历史实验使用旧式诊断探针，耗时不含严格检查。
+4. 出现超时、回执丢失、版本或参数地址漂移时阻止后续调用。可用 `restore(version, verify=callback)` 校验恢复结果。回调接收会话和事务耗时，必须返回 True。若回调失败，会话被隔离并记录失败原因。省略回调只验证控制状态和驻留身份。当前启动器要求新数据库，未实现故障后自动重放。已提交的代码在首次推理时报错时也可能需要重启。
 
 ```python
 # 在有 __main__ 保护的脚本中运行。opts 参见 examples/sglang_probe.py。
@@ -28,7 +28,7 @@ def run(model_path, opts):
         def replay(engine):
             return engine.generate(input_ids=[67, 23, 55, 11],
                                    sampling_params={"temperature": 0, "max_new_tokens": 3})["output_ids"]
-        session.record(tokens=replay(session))
+        expected = replay(session)
         patch = """def build(deps):
     def forward(original, record, *args, **kwargs):
         result = original(*args, **kwargs)
@@ -42,7 +42,7 @@ def run(model_path, opts):
         session.record(tokens=output, hits=snap["calls"], signals=snap["signals"])
         if snap["signals"].get("attention") != "executed":
             raise RuntimeError("attention did not run")
-        session.restore(base)
+        session.restore(base, verify=lambda engine, ms: replay(engine) == expected)
     finally:
         session.close()
 ```

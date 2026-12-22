@@ -3,7 +3,6 @@ import threading
 
 from .runtime import identity
 from .state import StatePolicy
-from .safety import SafetyPolicy, Rejected
 
 
 def check_capture(baseline, action, candidate, changed, rows):
@@ -111,47 +110,6 @@ class GraphReplica:
         return StatePolicy(snapshot=self.state, install=lambda saved: self.state() == saved,
                            invalidate=self.invalidate, verify=verify)
 
-    def verified_policy(self, prompt=(67, 23, 55, 11)):
-        """Validate all decode buckets and both output rows while external calls are fenced."""
-        from vllm import SamplingParams
-        if self.manifest["host"].get("ep"):
-            raise Rejected("EP baseline not qualified for this graph adapter")
-        prompt = tuple(prompt)
-        if len(prompt) < 3 or not all(type(t) is int and t >= 0 for t in prompt):
-            raise ValueError("use a fixed prefill longer than the largest decode bucket")
-        params = SamplingParams(temperature=0, max_tokens=4, ignore_eos=True, detokenize=False)
-        sizes = range(1, self.manifest["host"]["bucket"]+1)
-
-        def resources():
-            return dict(ranks=self._collect("resources"))
-
-        def replay(version):
-            if not self.fenced:
-                raise ConnectionError("graph verification requires an idle replica")
-            rows = [dict(rank=r, version=version, hits={}, outputs={}) for r in sorted(self.ranks)]
-            for batch in sizes:
-                before = self._collect("evidence", batch=batch, start=True)
-                try:
-                    result = self._engine.generate([{"prompt_token_ids": list(prompt)} for _ in range(batch)],
-                                                   params, use_tqdm=False)
-                except Exception as exc:
-                    self.lost = True
-                    raise ConnectionError("graph replay failed, retire the process group") from exc
-                after = self._collect("evidence", batch=batch, start=False)
-                tokens = [list(r.outputs[0].token_ids) for r in result]
-                if len(tokens) != batch or any(len(seq) != 4 or any(type(t) is not int for t in seq)
-                                               for seq in tokens):
-                    raise Rejected("unexpected token output")
-                for row, root, a, b in zip(rows, self.initial, before, after):
-                    if a["version"] != version or b["version"] != version or any(
-                            root[k] != a[k] or root[k] != b[k] for k in ("pid", "worker", "pointers")):
-                        raise ConnectionError("replica identity drift")
-                    row["hits"].update(replay_hits(root, a, b, batch, self.manifest["slots"]))
-                    row["outputs"][str(batch)] = dict(tokens=tokens, hidden=b["all_hidden"])
-            return rows
-        return SafetyPolicy(suite=dict(prompt=prompt, greedy=4, batches=list(sizes)),
-                            snapshot=resources, invalidate=self.invalidate, replay=replay)
-
     def inject_once(self, phase, rank):
         if phase not in ("prepare", "activate") or rank not in self.ranks:
             raise ValueError("only inject at non-collective boundaries")
@@ -193,20 +151,3 @@ class GraphReplica:
         if self.fenced or self.lost or self._owner != threading.get_ident():
             raise RuntimeError("replica fenced")
         return self._engine.generate(*args, **kwargs)
-
-
-def replay_hits(root, before, after, batch, slots):
-    """A native graph is pinned by identity. Every captured replacement has a unique stamp."""
-    key = str(batch)
-    stamp = after["stamp"]
-    native = root["graph_map"][key] == after["graph_map"][key]
-    if (after["replays"]-before["replays"] != 3 or after["buckets"] != [batch]*3
-            or before["python_calls"] != after["python_calls"]
-            or before["graph_map"] != after["graph_map"] or before["stamp"] != stamp
-            or (stamp == 0) != native or (after["version"] == root["version"] and not native)
-            or (native and after["requires_capture"])):
-        raise Rejected("stale graph, unexpected replay bucket or eager fallback")
-    hits = {s: 3 for s in slots if s.endswith("@"+key)}
-    if after["proofs"] != {s: stamp * hits.get(s, 0) for s in slots}:
-        raise Rejected("missing or stale graph execution stamp")
-    return hits

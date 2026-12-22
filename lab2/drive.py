@@ -57,8 +57,6 @@ def left():
     return deadline()-time.time()
 
 async def main():
-    if os.getenv("RSINNER_DIAGNOSTIC") != "1":
-        raise RuntimeError("legacy sampler has no safety suite. Set RSINNER_DIAGNOSTIC=1 for diagnostics only")
     dp=int(os.getenv("DP","8"))
     cfg=settings(dp,int(os.getenv("DRAFT","5")),int(os.getenv("CHUNK","4096")),bool(int(os.getenv("EAGER","0"))))
     extra=json.loads(os.getenv('OVERRIDES','{}'))
@@ -75,7 +73,7 @@ async def main():
     emit("ready",seconds=time.time()-start)
     adapter=Adapter(engine)
     m={"host":host,"slots":{"sample":{"source":code('stock'),"deps":[]}}}
-    loop=Loop('loop-'+name+'.sqlite',adapter,m,timeout=120, diagnostic=True)
+    loop=Loop('loop-'+name+'.sqlite',adapter,m,timeout=120)
     base=loop.head
     seq=0
     references={}

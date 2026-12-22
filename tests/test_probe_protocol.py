@@ -142,7 +142,7 @@ class TestProbeProtocol(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field), patch.dict("sys.modules", torch=fake):
                 engine = Engine()
                 link = GraphReplica(engine, 2, ["attention", "ffn"], 2, granular=True)
-                loop = Loop(":memory:", link, link.manifest, diagnostic=True)
+                loop = Loop(":memory:", link, link.manifest)
                 self.addCleanup(loop.db.close)
                 original = engine.collective_rpc
 

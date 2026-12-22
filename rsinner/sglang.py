@@ -12,7 +12,6 @@ import time
 from .bindings import EagerBindings, NATIVE, weight_signature
 from .control import Loop, RecoveryRequired
 from .discovery import inventory, SourceWatch
-from .safety import SafetyPolicy, model_digest
 
 
 def discover(model, *, include_paths=False):
@@ -56,11 +55,9 @@ class Worker:
             return self.execute(scheduler, "snapshot", ())
         if action == "snapshot":
             return dict(self.binding.snapshot(), **weight_signature(model))
-        if action in ("pause", "invalidate"):
-            if action == "pause" and self.fenced:
+        if action == "pause":
+            if self.fenced:
                 raise RuntimeError("already paused")
-            if action == "invalidate" and not self.fenced:
-                raise RuntimeError("must drain before invalidation")
             self.fenced = True
             import torch
             device = str(runner.device).split(":")[0]
@@ -74,13 +71,6 @@ class Worker:
             return True
         if not self.fenced:
             raise RuntimeError("missing exclusive gate")
-        if action == "resources":
-            self.binding.check()
-            return dict(content=model_digest(model), **weight_signature(model))
-        if action == "trace_start":
-            return self.binding.trace_start()
-        if action == "trace_end":
-            return self.binding.trace_end()
         if action == "rpc":
             return self.binding.rpc(*args)
         if action == "resume":
@@ -160,8 +150,7 @@ class _Adapter:
 
 class Session:
     """Exclusive synchronous Engine handle. Use in a dedicated offline process."""
-    def __init__(self, model_path, db_path, *, model_id, sites=None, timeout=120, index_sources=False,
-                 diagnostic=False, prompts=((67, 23, 55, 11), (11, 55, 23, 67)), **options):
+    def __init__(self, model_path, db_path, *, model_id, sites=None, timeout=30, index_sources=False, **options):
         from importlib.metadata import version
         from sglang.srt.entrypoints.engine import Engine
         if version("sglang").split("+")[0] != "0.5.21":
@@ -209,9 +198,7 @@ class Session:
             host = dict(engine="sglang", version=version("sglang"), model=model_id,
                         sites=selected, options={**options, **guarded})
             manifest = {"host": host, "slots": {n: {"source": NATIVE, "deps": []} for n in selected}}
-            policy = None if diagnostic is True else self._policy(prompts)
-            self._loop = Loop(db_path, self._adapter, manifest, timeout=timeout+5,
-                              state=policy, diagnostic=diagnostic)
+            self._loop = Loop(db_path, self._adapter, manifest, timeout=timeout+5)
             self.base = self._loop.head
             self.available = available
             self.sites = selected
@@ -220,36 +207,6 @@ class Session:
         except BaseException:
             self.close()
             raise
-
-    def _policy(self, prompts):
-        fixed = tuple(tuple(p) for p in prompts)
-        if not fixed or not all(p and all(type(t) is int and t >= 0 for t in p) for p in fixed):
-            raise ValueError("fixed nonempty token prompts required")
-        send = self._adapter.send
-
-        async def replay(version):
-            outputs = {}
-            hits = {}
-            for i, ids in enumerate(fixed):
-                send("trace_start")
-                try:
-                    result = await self._engine.async_generate(input_ids=list(ids), sampling_params=dict(
-                        temperature=0, max_new_tokens=3, ignore_eos=True))
-                except Exception as exc:
-                    raise ConnectionError("scheduler state unknown during validation") from exc
-                row = send("trace_end")
-                if row["rank"] != 0 or row["version"] != version:
-                    raise ConnectionError("unexpected scheduler identity")
-                tokens = list(result["output_ids"])
-                if len(tokens) != 3 or not all(type(t) is int for t in tokens):
-                    raise RuntimeError("incomplete greedy response")
-                outputs[str(i)] = dict(tokens=tokens, layers=row["outputs"])
-                for k, count in row["hits"].items():
-                    hits[k] = hits.get(k, 0) + count
-            return [dict(rank=0, version=version, hits=hits, outputs=outputs)]
-
-        return SafetyPolicy(suite=dict(prompts=fixed, greedy=3), snapshot=lambda: send("resources"),
-                            invalidate=lambda _: send("invalidate"), replay=replay)
 
     def _check(self):
         if threading.get_ident() != self._owner:
@@ -304,9 +261,7 @@ class Session:
         return self._adapter.send("scan")
 
     def restore(self, version, *, verify=None):
-        """Strict sessions always verify before release. Legacy callback is diagnostic only."""
-        if verify is not None and getattr(self._loop, "strict", False):
-            raise ValueError("strict sessions use the pinned suite before release, omit verify=")
+        """Optionally require a host canary before returning the restored session."""
         target, ms = self._transaction(self._loop.restore, version)
         if verify is not None:
             self._verifying = True
@@ -329,10 +284,7 @@ class Session:
 
     def record(self, **metrics):
         self._check()
-        if self._loop.strict:
-            self._engine.loop.run_until_complete(self._loop.certify(self.head, **metrics))
-        else:
-            self._loop.record(self.head, **metrics)
+        self._loop.record(self.head, **metrics)
 
     def close(self):
         if self._closed:
