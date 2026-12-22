@@ -1,0 +1,95 @@
+"""One exclusive vLLM engine. No HTTP, interleaved calls or streaming."""
+import threading
+
+from .runtime import identity
+from .state import StatePolicy
+
+
+class GraphReplica:
+    """Collective prepare vote before any rank enters an HCCL graph capture."""
+    split_prepare = True
+
+    def __init__(self, engine, tp, sites, batch_size=1, **options):
+        self._engine = engine
+        self._owner = threading.get_ident()
+        self.ranks = set(range(tp))
+        self.fenced = True
+        self.lost = False
+        self._fault = None
+        manifests = self._rpc("install_group", sites, batch_size, **options)
+        if (len(manifests) != tp or len({identity(m) for m in manifests}) != 1
+                or manifests[0]["host"]["tp"] != tp):
+            raise RuntimeError("TP ranks disagree on model layout")
+        self.manifest = manifests[0]
+        self.initial = self.snapshots()
+        self.base = identity(self.manifest)
+        if any(s["version"] != self.base or s["pending"] for s in self.initial):
+            raise RuntimeError("initial version mismatch")
+        self.fenced = False
+
+    def _rpc(self, *args, **kwargs):
+        if self._owner != threading.get_ident() or self.lost:
+            raise ConnectionError("replica unavailable")
+        try:
+            return self._engine.collective_rpc("rsi_graph", args=args, kwargs=kwargs, timeout=160)
+        except Exception as exc:
+            self.lost = self.fenced = True
+            raise ConnectionError("collective delivery unknown, retire replica") from exc
+
+    def _collect(self, op):
+        rows = self._rpc(op)
+        if len(rows) != len(self.ranks) or {r["rank"] for r in rows} != self.ranks:
+            self.lost = self.fenced = True
+            raise ConnectionError("partial collective")
+        return sorted(rows, key=lambda r: r["rank"])
+
+    def snapshots(self):
+        return self._collect("snapshot")
+
+    def state(self):
+        rows = self.snapshots()
+        if len({r["version"] for r in rows}) != 1 or len({r["pending"] for r in rows}) != 1:
+            raise RuntimeError("split replica")
+        return {"ranks": [{k: r[k] for k in ("rank", "nparam", "pointers", "pid", "worker")}
+                          for r in rows]}
+
+    def invalidate(self, changes):
+        # No cross-request KV reuse, no open requests, no speculative or streaming state.
+        rows = self._collect("sync")
+        return all(r["ok"] for r in rows) and len({r["active"] for r in rows}) == 1
+
+    def policy(self, verify):
+        return StatePolicy(snapshot=self.state, install=lambda saved: self.state() == saved,
+                           invalidate=self.invalidate, verify=verify)
+
+    def inject_once(self, phase, rank):
+        if phase not in ("prepare", "activate") or rank not in self.ranks:
+            raise ValueError("only inject at non-collective boundaries")
+        self._fault = (phase, rank)
+
+    async def pause(self):
+        if self.fenced or self.lost:
+            raise RuntimeError("replica fenced")
+        self.fenced = True
+
+    async def resume(self):
+        if self.lost:
+            raise ConnectionError("cannot reopen lost replica")
+        self.fenced = False
+
+    async def broadcast(self, op, tx, base, candidate):
+        if not self.fenced:
+            raise RuntimeError("missing exclusive gate")
+        fault = self._fault
+        if fault and (op == fault[0] or op == "abort"):
+            self._fault = None
+        rows = self._rpc("group", op, tx, base, candidate, fault)
+        if any(r.get("fatal") for r in rows):
+            self.lost = True
+            raise ConnectionError("capture failed, retire all ranks")
+        return rows
+
+    def generate(self, *args, **kwargs):
+        if self.fenced or self.lost or self._owner != threading.get_ident():
+            raise RuntimeError("replica fenced")
+        return self._engine.generate(*args, **kwargs)

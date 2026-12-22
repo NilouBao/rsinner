@@ -1,4 +1,4 @@
-"""Experimental vLLM-Ascend V2 graph banks. Exclusive offline probe, one rank."""
+"""Experimental vLLM-Ascend V2 graph banks for a single exclusive TP replica."""
 import copy
 import hashlib
 import time
@@ -42,7 +42,7 @@ class Bank:
 
 
 class Experiment:
-    def __init__(self, worker, sites, batch_size=1):
+    def __init__(self, worker, sites, batch_size=1, *, split=False):
         import torch
         from vllm_ascend.compilation import acl_graph
 
@@ -53,8 +53,13 @@ class Experiment:
         cfg = self.cfg
         require(not cfg.model_config.enforce_eager and not cfg.cache_config.enable_prefix_caching,
                 "requires graph mode without prefix caching")
-        require(cfg.parallel_config.world_size == 1 and cfg.parallel_config.data_parallel_size == 1
-                and self.runner.speculator is None, "single replica only, without speculation")
+        pc = cfg.parallel_config
+        self.split = split
+        self.rank = worker.rank
+        require(pc.world_size == pc.tensor_parallel_size and pc.data_parallel_size == 1
+                and pc.pipeline_parallel_size == 1 and self.runner.speculator is None,
+                "one TP group without pipeline or speculation required")
+        require(split or pc.world_size == 1, "multi-rank capture requires collective preparation")
         manager = self.runner.cudagraph_manager
         require(type(manager).__name__ == "ModelAclGraphManager", f"wrong manager: {type(manager)}")
         require(manager.cudagraph_mode.name == "FULL_DECODE_ONLY",
@@ -73,7 +78,10 @@ class Experiment:
                                        bucket=batch_size, sites=desc, device="ascend",
                                        graph_type=type(next(iter(manager.graphs.values()))).__name__),
                              slots={s: dict(source=NATIVE, deps=[]) for s in sites})
-        self.slots = Slots(0, self.manifest)
+        if split:
+            self.manifest["host"].update(tp=pc.tensor_parallel_size,
+                                         ep=bool(getattr(pc, "enable_expert_parallel", False)))
+        self.slots = Slots(self.rank, self.manifest)
         self.active = identity(self.manifest)
         self.banks = {self.active: Bank(manager, acl_graph.get_graph_params())}
         self.override = None
@@ -148,8 +156,17 @@ class Experiment:
         require(not self.failed, "failed capture: retire worker")
         require(self.override is None, "diagnostic override still set")
         start = time.perf_counter()
-        row = self.slots.rpc(op, tx, base, candidate)
-        if op == "prepare":
+        if op == "materialize":
+            require(self.split and self.slots.tx == tx and self.slots.staged is not None
+                    and identity(self.slots.staged[0]) == identity(candidate),
+                    "unprepared graph")
+            row = self.slots.rpc("inspect", tx, base)
+            row["op"] = op
+        else:
+            row = self.slots.rpc(op, tx, base, candidate)
+        if op == "prepare" and self.split:
+            row["strategy"] = "reuse" if identity(candidate) in self.banks else "recapture"
+        elif op in ("prepare", "materialize"):
             m, table = self.slots.staged
             changed = [s for s in table if table[s] is not self.slots.live[1][s]]
             row["action"] = self.stage(identity(m), table, changed)
@@ -183,7 +200,7 @@ class Experiment:
 
 class GraphExtension:
     """One trusted controller, synchronous LLM.generate only. No online RPC endpoints."""
-    def rsi_graph(self, op, *args):
+    def rsi_graph(self, op, *args, **options):
         import torch
         from .runtime import build
         with torch.inference_mode():
@@ -192,13 +209,25 @@ class GraphExtension:
                 model = self.model_runner.get_model()
                 sites = inventory(model)
                 return source_index(model, sites) if args and args[0] else sites
-            if op == "install":
+            if op in ("install", "install_group"):
                 require(not hasattr(self, "_rsi_graph"), "already installed")
-                self._rsi_graph = Experiment(self, *args)
+                self._rsi_graph = Experiment(self, *args, split=op=="install_group", **options)
                 return self._rsi_graph.manifest
             state = self._rsi_graph
             if op == "snapshot":
                 return state.inspect()
+            if op == "sync":
+                return {"rank": self.rank, "active": state.active, "ok": not state.failed}
+            if op == "group":
+                operation, tx, base, candidate, fault = args
+                try:
+                    if operation in ("prepare", "activate") and fault and tuple(fault) == (operation, self.rank):
+                        raise RuntimeError(f"injected {operation} fault on rank {self.rank}")
+                    return state.transition(operation, tx, base, candidate)
+                except Exception as exc:
+                    # Preserve the RPC channel for coordinated aborts after a known failure.
+                    row = state.slots.rpc("inspect", tx, base)
+                    return dict(row, op=operation, error=repr(exc), fatal=state.failed)
             if op == "shadow":
                 # Negative control only. Install the candidate in Python, keep the old graph.
                 enabled, = args

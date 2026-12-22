@@ -25,6 +25,8 @@ class Loop:
     def __init__(self, path, adapter: Adapter, initial, timeout=60, *, state=None):
         self.adapter, self.timeout = adapter, timeout
         self.state = state
+        self.ranks = frozenset(adapter.ranks)
+        self.workers = None
         self.lock = asyncio.Lock()
         order(initial)
         if not adapter.ranks:
@@ -111,13 +113,30 @@ class Loop:
     async def restore(self, base, version):
         return await self._change(base, self.version(version), "restore")
 
-    async def _rpc(self, op, tx, base, expected, candidate=None):
+    async def _rpc(self, op, tx, base, expected, candidate=None, *, replace=False):
         rows = await asyncio.wait_for(self.adapter.broadcast(op, tx, base, candidate), self.timeout)
-        pending = tx if op in ("prepare", "activate") else None
-        if (len(rows) != len(self.adapter.ranks) or
-                {r["rank"] for r in rows} != self.adapter.ranks or
-                any(r["version"] != expected or r["pending"] != pending for r in rows)):
+        if (self.adapter.ranks != self.ranks or len(rows) != len(self.ranks)
+                or {r.get("rank") for r in rows} != self.ranks
+                or any(r.get("tx") != tx or r.get("op") != op for r in rows)):
+            raise ConnectionError(f"{op}: incomplete or stale collective")
+        workers = {r["rank"]: (r.get("pid"), r.get("worker")) for r in rows}
+        if (any(not pid or not key for pid, key in workers.values())
+                or len(set(workers.values())) != len(workers)
+                or (not replace and self.workers is not None and workers != self.workers)):
+            raise ConnectionError(f"{op}: worker identity changed")
+        self.workers = workers
+        pending = tx if op in ("prepare", "materialize", "activate") else None
+        prepared = identity(candidate) if op in ("prepare", "materialize") else expected if pending else None
+        if any(r.get("error") for r in rows):
+            with self.db:
+                self._event(tx, "worker_failure", operation=op, workers=rows)
+            raise RuntimeError(f"{op}: worker rejected change {[r.get('error') for r in rows]}")
+        if any(r["version"] != expected or r["pending"] != pending
+               or r.get("prepared") != prepared for r in rows):
             raise RuntimeError(f"{op}: inconsistent workers {rows}")
+        if op == "prepare" and getattr(self.adapter, "split_prepare", False):
+            if len({r["strategy"] for r in rows}) != 1:
+                raise RuntimeError("rank graph inventories differ")
         with self.db:
             self._event(tx, op, workers=rows)
 
@@ -147,6 +166,8 @@ class Loop:
                         self._save_state(base, prior)
                 try:
                     await self._rpc("prepare", tx, base, base, target)
+                    if getattr(self.adapter, "split_prepare", False):
+                        await self._rpc("materialize", tx, base, base, target)
                     await self._rpc("activate", tx, base, new)
                     if self.state:
                         updated = await self._check_state(tx, new, kind, changed, saved)
@@ -186,7 +207,7 @@ class Loop:
             row = self.db.execute("SELECT tx FROM pending").fetchone()
             if not row:
                 raise ValueError("no pending transaction")
-            await self._rpc("inspect", row[0], self.head, self.head)
+            await self._rpc("inspect", row[0], self.head, self.head, replace=True)
             if self.db.execute("SELECT 1 FROM host_state LIMIT 1").fetchone():
                 if self.state is None:
                     raise RecoveryRequired("restart requires host state verification")

@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import uuid
 from graphlib import TopologicalSorter
 
 
@@ -51,6 +52,7 @@ def build(manifest, names, live):
 class Slots:
     def __init__(self, rank, manifest):
         self.rank = rank
+        self.worker = uuid.uuid4().hex
         manifest = json.loads(encode(manifest))
         self.live = build(manifest, order(manifest), {})
         self.tx = self.previous = self.staged = None
@@ -61,12 +63,12 @@ class Slots:
     def rpc(self, op, tx, base, candidate=None):
         current = identity(self.live[0])
         if op == "prepare":
-            if self.tx or current != base:
+            if not tx or self.tx or current != base:
                 raise RuntimeError("busy or stale worker")
             self.staged = build(candidate, plan(self.live[0], candidate), self.live[1])
             self.previous, self.tx = self.live, tx
         elif op == "abort":
-            if self.tx == tx:
+            if tx and self.tx == tx:
                 self.live = self.previous
                 self.previous = self.staged = self.tx = None
             elif self.tx or current != base:
@@ -82,5 +84,7 @@ class Slots:
                 self.previous = self.staged = self.tx = None
         elif op != "inspect":
             raise ValueError(op)
-        return dict(rank=self.rank, pid=os.getpid(), version=identity(self.live[0]),
+        return dict(rank=self.rank, pid=os.getpid(), worker=self.worker, op=op, tx=tx,
+                    prepared=identity(self.staged[0]) if self.staged else None,
+                    version=identity(self.live[0]),
                     pending=self.tx, objects={k: id(v) for k, v in self.live[1].items()})
