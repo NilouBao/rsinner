@@ -64,6 +64,12 @@ class TestDiscovery(unittest.TestCase):
             with patch("rsinner.discovery.source_index", return_value=idx):
                 watch = SourceWatch(self.model)
             self.assertFalse(watch.scan(self.manifest)["edits"])
+            name = "attention:layers.0.self_attn"
+            bucketed = {"host": self.manifest["host"],
+                        "slots": {f"{name}@{n}": self.manifest["slots"][name] for n in (1, 2)}}
+            result = watch.scan(bucketed, revisions={copy: b"def project(x):\n    return 0\n"})
+            self.assertEqual(result["direct"], [name+"@1", name+"@2"])
+            self.assertFalse(watch.scan(self.manifest)["edits"])
             copy.write_text("def project(x):\n    raise RuntimeError('do not run')\n")
             report = watch.scan(self.manifest)
             self.assertEqual(report["direct"], ["attention:layers.0.self_attn"])

@@ -138,8 +138,10 @@ def impact(index, edits, manifest):
     for key in sorted(roots):
         desc = index[key]
         name = bindings.get((desc["path"], desc["method"]))
-        if name in manifest["slots"]:
-            direct.add(name)
+        names = [s for s in manifest["slots"] if s == name or
+                 (name and s.startswith(name+"@") and s[len(name)+1:].isdigit())]
+        if names:
+            direct.update(names)
         else:
             missing.append(key)
     affected = []
@@ -157,11 +159,18 @@ class SourceWatch:
         files = {span["file"] for spec in self.index.values() for span in spec["spans"]}
         self.originals = {file: Path(file).read_bytes().splitlines() for file in files}
 
-    def scan(self, manifest):
+    def scan(self, manifest, *, revisions=None):
+        """Check disk, optionally overlaying proposed file contents supplied as bytes."""
+        revisions = {str(Path(k).resolve()): v for k, v in (revisions or {}).items()}
+        if revisions.keys() - self.originals.keys():
+            raise ValueError("revision outside indexed files")
         edits = []
         for file, old in self.originals.items():
             path = Path(file)
-            new = path.read_bytes().splitlines() if path.is_file() else []
+            if file in revisions:
+                new = revisions[file].splitlines()
+            else:
+                new = path.read_bytes().splitlines() if path.is_file() else []
             if old == new:
                 continue
             for operation, first, last, _, _ in SequenceMatcher(None, old, new, autojunk=False).get_opcodes():

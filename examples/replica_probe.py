@@ -171,12 +171,13 @@ def main():
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--tiny", action="store_true")
+    parser.add_argument("--tiny-path", default="/tiny", help="MoE fixture directory for --tiny")
     parser.add_argument("--ep", action="store_true")
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
     require(not Path(args.db).exists() and args.repeats > 0, "fresh database and positive repeats required")
     from vllm import LLM, SamplingParams
-    llm = LLM(model="/tiny" if args.tiny else "/model", skip_tokenizer_init=True,
+    llm = LLM(model=args.tiny_path if args.tiny else "/model", skip_tokenizer_init=True,
               tensor_parallel_size=args.tp, enable_expert_parallel=args.ep,
               enforce_eager=False, async_scheduling=False, max_model_len=512,
               max_num_seqs=2, max_num_batched_tokens=512, gpu_memory_utilization=0.35,
