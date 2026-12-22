@@ -1,5 +1,6 @@
 """Experimental vLLM-Ascend V2 graph banks for a single exclusive TP replica."""
 import copy
+from collections import Counter
 import hashlib
 import time
 
@@ -21,6 +22,31 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def subset(descs, sizes):
+    """Preserve vLLM's capture order, omitting untouched decode descriptors."""
+    result = {}
+    for mode, entries in descs.items():
+        selected = [d for d in entries if d.num_tokens in sizes]
+        if selected:
+            result[mode] = selected
+    require({d.num_tokens for group in result.values() for d in group} == set(sizes),
+            "unknown capture descriptor")
+    return result
+
+
+def merge_graphs(old, shadow, sizes, previous, current):
+    """Share the output buffer and retain untouched graphs *with* their update metadata."""
+    expected = {d for d in old.graphs if d.num_tokens in sizes}
+    require(expected == shadow.graphs.keys(), "wrong recaptured descriptors")
+    require(shadow.hidden_states is old.hidden_states, "decoder output storage changed")
+    for d, graph in old.graphs.items():
+        if d not in expected:
+            shadow.graphs[d] = graph
+            for key in ("events", "workspaces", "handles", "attn_params"):
+                getattr(current, key)[d.num_tokens] = getattr(previous, key)[d.num_tokens]
+    shadow._capture_descs = old._capture_descs
+
+
 class Bank:
     """Keep the original graph and its backend metadata alive for restoration."""
     def __init__(self, manager, params):
@@ -29,20 +55,24 @@ class Bank:
         self.replays = 0
         self.last_bucket = None
         self.recent = []
+        self.dispatch = Counter()
         self.graph_ids = [id(graph) for graph in manager.graphs.values()]
+        self.by_size = {str(d.num_tokens): id(graph) for d, graph in manager.graphs.items()
+                        if hasattr(d, "num_tokens")}
         original = manager.run_fullgraph
 
         def counted(desc):
             result = original(desc)
             self.replays += 1
             self.last_bucket = getattr(desc, "num_tokens", None)
+            self.dispatch[str(self.last_bucket)] += 1
             self.recent = (self.recent + [self.last_bucket])[-3:]
             return result
         manager.run_fullgraph = counted
 
 
 class Experiment:
-    def __init__(self, worker, sites, batch_size=1, *, split=False):
+    def __init__(self, worker, sites, batch_size=1, *, split=False, granular=True):
         import torch
         from vllm_ascend.compilation import acl_graph
 
@@ -55,6 +85,8 @@ class Experiment:
                 "requires graph mode without prefix caching")
         pc = cfg.parallel_config
         self.split = split
+        self.granular = split and granular
+        self.capture_window = False
         self.rank = worker.rank
         require(pc.world_size == pc.tensor_parallel_size and pc.data_parallel_size == 1
                 and pc.pipeline_parallel_size == 1 and self.runner.speculator is None,
@@ -80,7 +112,10 @@ class Experiment:
                              slots={s: dict(source=NATIVE, deps=[]) for s in sites})
         if split:
             self.manifest["host"].update(tp=pc.tensor_parallel_size,
-                                         ep=bool(getattr(pc, "enable_expert_parallel", False)))
+                                         ep=bool(getattr(pc, "enable_expert_parallel", False)),
+                                         granular=self.granular)
+            self.manifest["slots"] = {f"{s}@{n}": dict(source=NATIVE, deps=[])
+                                      for s in sites for n in self.buckets}
         self.slots = Slots(self.rank, self.manifest)
         self.active = identity(self.manifest)
         self.banks = {self.active: Bank(manager, acl_graph.get_graph_params())}
@@ -98,14 +133,20 @@ class Experiment:
 
         def forward(*args, **kwargs):
             result = original(*args, **kwargs)
-            # Only valid for this probe's four-token prompts and synchronous batches.
             if result.shape[0] not in self.buckets:
                 return result
+            # A short prefill can have exactly the same shape as decode. Never run
+            # decode-only candidates in an eager fallback or a mixed prefill batch.
+            if self.split and not self.capture_window:
+                return result
             self.python_calls[site] += 1
+            slot = f"{site}@{result.shape[0]}" if self.split else site
             if torch.npu.is_current_stream_capturing():
                 self.captures[site] += 1
+                if self.split:
+                    self.seen.add(slot)
             table = self.override if self.override is not None else self.slots.live[1]
-            return table[site](result, self.marks[site])
+            return table[slot](result, self.marks[site])
         return forward
 
     def select(self, key):
@@ -120,15 +161,21 @@ class Experiment:
         from vllm.platforms import current_platform
 
         if version in self.banks:
-            return "reuse"
+            return "reuse", []
         require(len(self.banks) < 5, "resident graph limit reached")
         original = self.active
         old = self.banks[original].manager
+        sizes = sorted({int(k.rsplit("@", 1)[1]) for k in changed}) if self.granular else self.buckets
         shadow = copy.copy(old)
         del shadow.run_fullgraph  # remove the bound replay counter of the old bank
         shadow.graphs = {}
         shadow._graphs_captured = False
-        shadow.hidden_states = None
+        if self.granular:
+            require(not self.runner.use_aux_hidden_state_outputs and old.hidden_states is not None,
+                    "selective capture needs one stable hidden output buffer")
+            shadow._capture_descs = subset(old._capture_descs, sizes)
+        else:
+            shadow.hidden_states = None
         shadow.aux_hidden_states = []
         shadow.pool = current_platform.graph_pool_handle()
         before = self.captures.copy()
@@ -137,19 +184,27 @@ class Experiment:
             self.backend._graph_params = None
             self.backend.set_graph_params(shadow.capture_sizes)
             self.override = table
+            self.capture_window = True
+            self.seen = set()
             with set_current_vllm_config(self.cfg):
                 self.runner.capture_model()
             torch.npu.synchronize()
+            if self.granular:
+                merge_graphs(old, shadow, sizes, self.banks[original].params, self.backend.get_graph_params())
             require(shadow.graphs.keys() == old.graphs.keys(), "capture buckets changed")
-            require(all(self.captures[s] > before[s] for s in changed), "changed path not captured")
+            if self.split:
+                require(set(changed) <= self.seen, "changed bucket not captured")
+            else:
+                require(all(self.captures[s] > before[s] for s in changed), "changed path not captured")
             self.banks[version] = Bank(shadow, self.backend.get_graph_params())
         except BaseException:
             self.failed = True  # device state may be indeterminate after capture failure
             raise
         finally:
+            self.capture_window = False
             self.override = None
             self.select(original)
-        return "recapture"
+        return "recapture", sizes
 
     def transition(self, op, tx, base, candidate):
         import torch
@@ -169,12 +224,13 @@ class Experiment:
         elif op in ("prepare", "materialize"):
             m, table = self.slots.staged
             changed = [s for s in table if table[s] is not self.slots.live[1][s]]
-            row["action"] = self.stage(identity(m), table, changed)
+            row["action"], row["recaptured"] = self.stage(identity(m), table, changed)
         if op in ("activate", "abort"):
             self.select(row["version"])
         torch.npu.synchronize()
         require(row["version"] == self.active, "graph and Python version disagree")
-        row.update(graph=self.banks[self.active].graph_ids, worker_ms=(time.perf_counter()-start)*1000)
+        row.update(graph=self.banks[self.active].graph_ids, graph_map=self.banks[self.active].by_size,
+                   worker_ms=(time.perf_counter()-start)*1000)
         return row
 
     def inspect(self):
@@ -194,7 +250,8 @@ class Experiment:
                     python_calls=self.python_calls.copy(), captures=self.captures.copy(),
                     marks={s: int(v.item()) for s, v in self.marks.items()}, hidden=digest,
                     shadow=self.override is not None, banks=len(self.banks), bucket=bank.last_bucket,
-                    buckets=bank.recent, reserved=torch.npu.memory_reserved(),
+                    buckets=bank.recent, dispatch=dict(bank.dispatch), graph_map=bank.by_size,
+                    reserved=torch.npu.memory_reserved(),
                     allocated=torch.npu.memory_allocated())
 
 

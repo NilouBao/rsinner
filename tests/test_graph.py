@@ -2,12 +2,45 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE
+from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE, merge_graphs, subset
 from rsinner import Slots, identity
 from rsinner.graph_audit import validate_events
 
 
 class TestGraph(unittest.TestCase):
+    def test_selective_merge_keeps_metadata_and_output_storage(self):
+        from collections import namedtuple
+        Desc = namedtuple("Desc", "num_tokens")
+        one, two = Desc(1), Desc(2)
+        old = SimpleNamespace(graphs={one: object(), two: object()}, hidden_states=object(),
+                              _capture_descs={"full": [two, one]})
+        shadow = SimpleNamespace(graphs={one: object()}, hidden_states=old.hidden_states)
+        fields = ("events", "workspaces", "handles", "attn_params")
+        def metadata():
+            return SimpleNamespace(**{k: {1: object(), 2: object()} for k in fields})
+        previous, current = metadata(), metadata()
+        self.assertEqual(subset(old._capture_descs, [1]), {"full": [one]})
+        merge_graphs(old, shadow, [1], previous, current)
+        self.assertIs(shadow.graphs[two], old.graphs[two])
+        self.assertIsNot(shadow.graphs[one], old.graphs[one])
+        for field in fields:
+            self.assertIs(getattr(previous, field)[2], getattr(current, field)[2])
+            self.assertIsNot(getattr(previous, field)[1], getattr(current, field)[1])
+        shadow.graphs = {one: object()}
+        shadow.hidden_states = object()
+        with self.assertRaisesRegex(RuntimeError, "storage"):
+            merge_graphs(old, shadow, [1], previous, current)
+
+    def test_prefill_does_not_invoke_bucket_candidate(self):
+        state = Experiment.__new__(Experiment)
+        state.buckets = [1, 2]
+        state.split = True
+        state.capture_window = False
+        with patch.dict("sys.modules", torch=SimpleNamespace()):
+            wrapped = state.wrap("attention", lambda x: x)
+            x = SimpleNamespace(shape=(1, 8))
+            self.assertIs(wrapped(x), x)
+
     def test_select_restores_graph_and_backend_parameters(self):
         state = Experiment.__new__(Experiment)
         state.runner = SimpleNamespace()
@@ -26,6 +59,7 @@ class TestGraph(unittest.TestCase):
     def test_method_only_for_decode_shape(self):
         state = Experiment.__new__(Experiment)
         state.buckets = [1]
+        state.split = False
         state.python_calls = {"attention": 0}
         state.captures = {"attention": 0}
         state.marks = {"attention": object()}
