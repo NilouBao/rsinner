@@ -160,20 +160,22 @@ class SafetyPolicy(StatePolicy):
         return outputs, coverage
 
     async def check(self, version, kind, changed):
+        extra = {}
         try:
             actual, hits = await self.sample(version, changed, self.ranks)
             self.last = actual
+            extra = dict(hits=hits, output=identity(actual), reference=identity(self.reference))
             compare(self.reference, actual,
                     self.contract["atol"] if kind == "apply" else 0.,
                     self.contract["rtol"] if kind == "apply" else 0.)
-            result = dict(ok=True, hits=hits, output=identity(actual), reference=identity(self.reference))
+            result = dict(ok=True, **extra)
             if self.cold_replay and kind in ("apply", "restore", "certify"):
                 cold, _ = await self.sample(version, changed, self.ranks, cold=True)
                 compare(actual, cold)
                 result["cold"] = identity(cold)
             return result
         except Rejected as exc:
-            return dict(ok=False, reason=str(exc))
+            return dict(ok=False, reason=str(exc), **extra)
         finally:
             await self.reset(changed)
 

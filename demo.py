@@ -18,7 +18,8 @@ async def main():
     with TemporaryDirectory() as path:
         engine = Local(INITIAL)
         checks = [("forward", [5]), ("forward", [-3]), ("unused", [-7])]
-        loop = Loop(Path(path) / "demo.sqlite", engine, INITIAL, state=engine.policy(checks))
+        policy = engine.policy(checks, cold_manifest=lambda version: loop.version(version))
+        loop = Loop(Path(path) / "demo.sqlite", engine, INITIAL, state=policy)
         try:
             base = loop.head
             print("base", base[:12], await engine.call("forward", 5))

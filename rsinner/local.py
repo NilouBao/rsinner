@@ -90,7 +90,7 @@ class Local:
             raise RuntimeError("engine paused")
         return await asyncio.to_thread(self._send, "call", args)
 
-    def policy(self, cases, **options):
+    def policy(self, cases, *, cold_manifest=None, **options):
         """Fixed stateless CPU inputs. Collect hits on the nested dependency calls too."""
         import json
         fixed = json.loads(encode(cases))
@@ -100,5 +100,18 @@ class Local:
             if not self.paused:
                 raise RuntimeError("unfenced validation")
             return await asyncio.to_thread(self._send, "probe", fixed)
+        if cold_manifest is not None:
+            async def cold(version):
+                manifest = cold_manifest(version)
+                if identity(manifest) != version:
+                    raise ValueError("cold source mismatch")
+                def fresh():
+                    other = Local(manifest, count=len(self.ranks))
+                    try:
+                        return other._send("probe", fixed)
+                    finally:
+                        other.close()
+                return await asyncio.to_thread(fresh)
+            options["cold_replay"] = cold
         return SafetyPolicy(suite=fixed, replay=replay, snapshot=lambda: {"stateless": True},
                             invalidate=lambda _: self.paused, **options)

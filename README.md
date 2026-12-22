@@ -2,7 +2,9 @@
 
 面向常驻推理进程的优化实验内环，Python 3.10+，核心仅使用标准库。独立实现，设计参考 RSInfer 502a47a 的 ChangeSet、Planner、Coordinator 和 Unit Runtime。无需安装 RSInfer。当前面向隔离的离线实验，单个控制器独占一个引擎和一份 SQLite 数据库。
 
-新版入口见[验证式热更新](docs/verified-updates.md)。包含执行点与源文件扫描、宿主状态检查点、提交前见证请求、多 Rank 准备投票、按批量重捕获、图预热与缓存淘汰。新版 TP 实验使用 `GraphReplica`，旧版单卡实验保留作为对照。升级时控制器与所有 Worker 需要同步更新，避免混用不同的回执格式。
+**安全模式入口见[静默错误防护和实测](docs/safety.md)。** 更新前重放固定基线，提交前检查实际执行、数值与资源内容。撤销或回滚后必须通过重放，异常时隔离整个会话。性能结果用 `await loop.certify(...)` 复核后登记。控制器和所有 Worker 需同步升级，新实验使用新数据库。
+
+原有的[按批量重捕获与预热实验](docs/verified-updates.md)故意修改输出，保留为诊断对照。仅使用旧的 `StatePolicy` 或缺少安全策略的普通 `Loop` 会拒绝变更。只有明确设置 `diagnostic=True` 的实验可以不做严格验证，不得将其视为合格优化。
 
 ## 快速验证
 
@@ -13,25 +15,30 @@ python demo.py
 python -m unittest discover -s tests -v
 ```
 
-demo 启动两个 CPU Worker。输入 5 时，kernel 从 x+1 改为 x+3，forward 对结果乘 2。故意改变输出以观察候选被拒绝后恢复基线。预期 12 → 16 → 12。demo 使用临时库，结束后自动清理。正式实验请传入持久路径。
+demo 启动两个 CPU Worker。把 x+1 改成 x+3 的错误候选在提交前被拒绝，等价的 1+x 通过常驻和全新进程验证。输入 5 时对外结果始终为 12。demo 使用临时库，正式实验请传入持久路径。
 
 ## 使用内环
 
 ```python
 from rsinner import Loop
 
-loop = Loop("experiment.sqlite", adapter, initial)
+# Local 示例。initial 见 demo.py。生产框架的策略和验证范围见 docs/safety.md。
+from rsinner.local import Local
+adapter = Local(initial)
+policy = adapter.policy([("forward", [5]), ("forward", [-3]), ("unused", [-7])])
+loop = Loop("experiment.sqlite", adapter, initial, state=policy)
 base = loop.head
 patch = {"kernel": "def build(d): return lambda x: 1 + x"}
 target, affected = loop.preview(base, patch)
 candidate = await loop.apply(base, patch)
 # 在同一独占实验会话中运行目标框架的真实评测
 metrics = await evaluate()
-loop.record(candidate, **metrics)
+await loop.certify(candidate, **metrics)
 if not metrics["accepted"]:
     await loop.restore(candidate, base)
 print(loop.history())
 loop.db.close()
+adapter.close()
 ```
 
 initial 格式见 demo.py。host 由接入者填写框架版本、模型及权重摘要、硬件、依赖、并行拓扑和执行模式。版本号为完整清单的 SHA-256。当前实现不自动探测环境。数据库保存完整源码清单、变更范围、各阶段时间戳、Rank 回执、事务决定、评测记录。没有自动清理或外部权重备份。重新打开已有库时以持久化 head 为准。
@@ -40,7 +47,7 @@ initial 格式见 demo.py。host 由接入者填写框架版本、模型及权�
 - 仅加载可信代码。Worker 使用 exec，拥有宿主完整权限。不要向不可信调用者开放 RPC。工厂必须无外部副作用。可变权重、缓存、流和通信域由宿主持有，通过调用参数传入。不能依靠替换函数恢复已修改的外部状态。
 - Adapter.pause 必须禁止新请求、排空所有请求和异步设备任务。broadcast 必须覆盖整个预期 Rank 集合并等待所有响应。无法确定交付状态时抛出 ConnectionError 或 TimeoutError。resume 只在一致性确认后放行。实现接口见 rsinner/control.py。
 - 提交前异常走 abort，恢复原执行表。提交决定和 head 在同一 SQLite 事务中落盘。提交后效果差时用 restore 创建反向变更，仍保留完整历史。Identity 只证明注册表版本，必须另做实际路径探针与精度验证。
-- 遇到 RecoveryRequired、进程崩溃或任务取消，外部调度器应保持流量隔离，停止旧进程组。读取 loop.version(loop.head)，用该清单初始化全新进程组，重连同一数据库，调用 await loop.confirm_restart() 核对所有 Rank 并解除事务锁，再由宿主恢复流量。该方法不能证明旧进程已退出。不要在未隔离的原组上清锁。
+- 遇到 RecoveryRequired、进程崩溃或任务取消，保持流量隔离，停止旧进程组。设备适配器通常绑定进程内资源，建议从可信权重重建引擎并新建实验库。只在支持跨进程校验的适配器中从已验证版本重建整组后使用 `await loop.confirm_restart()`。旧进程是否彻底退出由宿主保证。不要手动清除 pending。
 
 ## 前向执行点与 SGLang
 
@@ -102,7 +109,8 @@ from rsinner import Loop
 from rsinner.vllm import VLLMAdapter
 
 adapter = VLLMAdapter(engine, range(world_size), gate)
-loop = Loop("ascend.sqlite", adapter, initial)
+# 仅说明安装过程。实际更新需要宿主实现适用于这个执行点的 SafetyPolicy。
+loop = Loop("ascend.sqlite", adapter, initial, state=host_policy)
 rows = await engine.collective_rpc("rsi_install", args=(loop.version(loop.head),))
 if (len(rows) != world_size or {r["rank"] for r in rows} != adapter.ranks
         or any(r["version"] != loop.head for r in rows)):

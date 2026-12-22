@@ -62,6 +62,8 @@ class Loop:
         if row and row[0] != contract:
             raise RecoveryRequired("cannot change or downgrade a session's safety contract")
         if not row:
+            if self.db.execute("SELECT 1 FROM evidence LIMIT 1").fetchone():
+                raise RecoveryRequired("safety contract lost")
             if self.strict and (self.head != self.root or self.db.execute("SELECT 1 FROM events LIMIT 1").fetchone()):
                 raise RecoveryRequired("unverified history cannot seed a trusted session")
             self.db.execute("INSERT INTO safety_contract VALUES (1,?)", (contract,))
@@ -215,6 +217,8 @@ class Loop:
             changed = plan(self.version(base), target)
             with self.db:
                 self._mode()
+                if self.db.execute("SELECT 1 FROM pending").fetchone():
+                    raise RecoveryRequired("resolve prior transaction first")
             if self.strict:
                 try:
                     for name in changed:
@@ -345,7 +349,16 @@ class Loop:
             row = self.db.execute("SELECT tx FROM pending").fetchone()
             if not row:
                 raise ValueError("no pending transaction")
-            await self._rpc("inspect", row[0], self.head, self.head, replace=True)
+            if self.strict:
+                # Never turn a faulty baseline or an in-process retry into a trusted restart.
+                prior = self.db.execute("SELECT detail FROM events WHERE tx=? AND phase='inspect' "
+                                        "ORDER BY seq LIMIT 1", row).fetchone()
+                if not prior or not self.db.execute("SELECT 1 FROM evidence WHERE version=?", (self.head,)).fetchone():
+                    raise RecoveryRequired("no verified recovery point, start a new trusted session")
+                retired = {w["worker"] for w in json.loads(prior[0])["workers"]}
+            workers = await self._rpc("inspect", row[0], self.head, self.head, replace=True)
+            if self.strict and any(w["worker"] in retired for w in workers):
+                raise RecoveryRequired("old worker still present, replace the whole group")
             if self.db.execute("SELECT 1 FROM host_state LIMIT 1").fetchone():
                 if self.state is None:
                     raise RecoveryRequired("restart requires host state verification")

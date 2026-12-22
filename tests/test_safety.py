@@ -6,6 +6,7 @@ from demo import INITIAL, PATCH
 from rsinner import Loop, RecoveryRequired, Rejected, SafetyPolicy, Slots, identity
 from rsinner.replica import replay_hits
 from rsinner.safety import compare, static_check
+from rsinner.safety_audit import audit
 
 EQUIV = {"kernel": "def build(d): return lambda x: 1 + x"}
 
@@ -159,6 +160,9 @@ class TestSafety(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(loop.history()[-1]["phase"], "recovery_required")
         self.assertTrue(any(e.get("kind") == "restore" and not e["verdict"]["ok"]
                             for e in loop.history()))
+        with self.assertRaisesRegex(RecoveryRequired, "old worker"):
+            await loop.confirm_restart()
+        self.assertTrue(self.pending() and self.group.paused)
 
     async def test_measurement_not_published_on_late_drift(self):
         loop = self.make()
@@ -185,6 +189,20 @@ class TestSafety(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.pending())
         self.assertEqual(loop.head, self.base)
 
+    async def test_fresh_cpu_workers_match_committed_proof(self):
+        from rsinner.local import Local
+        engine = Local(INITIAL)
+        self.addCleanup(engine.close)
+        policy = engine.policy([("forward", [5]), ("unused", [-1])],
+                               cold_manifest=lambda key: loop.version(key))
+        loop = Loop(":memory:", engine, INITIAL, state=policy)
+        self.addCleanup(loop.db.close)
+        key = await loop.apply(loop.head, EQUIV)
+        await loop.certify(key, samples=2)
+        self.assertTrue(loop.history()[-1]["cold"])
+        self.assertTrue(all(e["verdict"]["cold"] == e["verdict"]["output"]
+                            for e in loop.history() if e.get("kind") in ("apply", "certify")))
+
     async def test_immutable_reference_across_versions(self):
         loop = self.make(atol=.1)
         key = await loop.apply(self.base, {"kernel": "def build(d): return lambda x: x+1.04"})
@@ -210,6 +228,39 @@ class TestSafety(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RecoveryRequired):
             await loop.restore(key, self.base)
         self.assertTrue(self.group.paused)
+        with self.assertRaisesRegex(ValueError, "corrupt proof"):
+            audit(path)
+
+    async def test_audit_rechecks_coverage_before_commit(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name)/"proof.db"
+        loop = self.make(path)
+        with self.assertRaises(Rejected):
+            await loop.apply(self.base, PATCH)
+        key = await loop.apply(self.base, EQUIV)
+        await loop.certify(key, metric=3.)
+        await loop.restore(key, self.base)
+        self.assertEqual(audit(path)["verified_records"], 1)
+        with loop.db:
+            loop.db.execute("DELETE FROM events WHERE phase='canary' AND tx IN "
+                            "(SELECT tx FROM events WHERE phase='committed')")
+        with self.assertRaisesRegex(ValueError, "commit without verification"):
+            audit(path)
+
+    async def test_evidence_from_rejected_rollback_stays_unresolved(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name)/"proof.db"
+        loop = self.make(path)
+        key = await loop.apply(self.base, EQUIV)
+        self.group.fault = "rollback"
+        with self.assertRaises(RecoveryRequired):
+            await loop.restore(key, self.base)
+        result = audit(path)
+        self.assertEqual(result["state"], "recovery_required")
+        self.assertEqual(result["verified_records"], 0)
+        self.assertEqual(result["transactions"][-1]["failed"][0][0], "restore")
 
     def test_float_only_tolerance(self):
         compare([1.0], [1.01], rtol=.02)
