@@ -5,6 +5,7 @@ import time
 
 from .bindings import weight_signature
 from .runtime import Slots, identity
+from .discovery import inventory, resolve, source_index
 
 NATIVE = "def build(deps): return lambda output, marker: output"
 MARK = """def build(deps):
@@ -61,17 +62,13 @@ class Experiment:
         self.buckets = list(range(1, batch_size+1))
         require(batch_size in (1, 2) and sorted(d.num_tokens for d in manager.graphs) == self.buckets,
                 f"unexpected decode graph inventory: {list(manager.graphs)}")
-        modules = list(self.model.named_modules())
+        modules = dict(self.model.named_modules())
         self.owners = {}
-        desc = {}
-        for site in sites:
-            suffix = {"attention": ".self_attn", "ffn": ".mlp", "output": ""}[site]
-            matches = [(p, m) for p, m in modules if (p.endswith(suffix) if suffix else not p)
-                       and "visual" not in p and "vision" not in p]
-            require(matches, f"site not found: {site}")
-            path, owner = matches[0]
-            self.owners[site] = owner
-            desc[site] = dict(path=path, cls=type(owner).__name__)
+        desc = resolve(inventory(self.model), sites)
+        for site, spec in desc.items():
+            require(spec["method"] == "forward", "site outside decoder graph")
+            self.owners[site] = modules[spec["path"]]
+        sites = list(desc)
         self.manifest = dict(host=dict(model=type(self.model).__name__, mode=manager.cudagraph_mode.name,
                                        bucket=batch_size, sites=desc, device="ascend",
                                        graph_type=type(next(iter(manager.graphs.values()))).__name__),
@@ -191,6 +188,10 @@ class GraphExtension:
         from .runtime import build
         with torch.inference_mode():
             torch.npu.synchronize()
+            if op == "discover":
+                model = self.model_runner.get_model()
+                sites = inventory(model)
+                return source_index(model, sites) if args and args[0] else sites
             if op == "install":
                 require(not hasattr(self, "_rsi_graph"), "already installed")
                 self._rsi_graph = Experiment(self, *args)

@@ -7,6 +7,7 @@ import uuid
 from typing import Protocol
 
 from .runtime import encode, identity, plan, order
+from .discovery import dependencies
 
 
 class Adapter(Protocol):
@@ -70,7 +71,9 @@ class Loop:
             raise ValueError("stale base")
         target = self.version(base)
         for name, source in patch.items():
-            target["slots"][name]["source"] = source
+            spec = target["slots"][name]
+            spec["source"] = source
+            spec["deps"] = list(dict.fromkeys([*spec["deps"], *dependencies(source)]))
         return target, plan(self.version(base), target)
 
     async def apply(self, base, patch):

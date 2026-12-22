@@ -11,33 +11,17 @@ import threading
 import time
 from .bindings import EagerBindings, NATIVE, weight_signature
 from .control import Loop, RecoveryRequired
+from .discovery import inventory, source_index
 
 
 def discover(model, *, include_paths=False):
     """Default to one of each kind. Explicit kind:path selects a particular layer."""
-    modules = list(model.named_modules())
     choices = {}
-
-    def add(kind, path, method):
-        choices.setdefault(kind, (path, method))
+    for key, desc in inventory(model, backend="sglang").items():
+        choices.setdefault(key.split(":")[0], desc)
         if include_paths:
-            choices[f"{kind}:{path}"] = (path, method)
-
-    for path, mod in modules:
-        if {"visual", "vision_model", "vision_tower"} & set(path.split(".")):
-            continue
-        if callable(getattr(mod, "self_attention", None)) and hasattr(mod, "attn"):
-            add("attention", path, "self_attention")
-        if path.endswith(".self_attn") and callable(getattr(mod, "forward", None)):
-            add("attention", path, "forward")
-        if path.endswith(".mlp") and callable(getattr(mod, "forward", None)):
-            kind = "moe" if hasattr(mod, "experts") else "mlp"
-            add(kind, path, "forward")
-        if callable(getattr(mod, "_compute_lm_head", None)):
-            add("lm_head", path, "_compute_lm_head")
-    by_path = dict(modules)
-    return {k: {"path": p, "method": a, "type": type(by_path[p]).__name__}
-            for k, (p, a) in choices.items()}
+            choices[key] = desc
+    return choices
 
 
 class Worker:
@@ -52,6 +36,8 @@ class Worker:
             raise RuntimeError("scheduler is not idle")
         if action == "discover":
             return discover(model, include_paths=True)
+        if action == "sources":
+            return source_index(model, inventory(model, backend="sglang"))
         if action == "install":
             if self.binding is not None:
                 raise RuntimeError("already installed")
@@ -161,7 +147,7 @@ class _Adapter:
 
 class Session:
     """Exclusive synchronous Engine handle. Use in a dedicated offline process."""
-    def __init__(self, model_path, db_path, *, model_id, sites=None, timeout=30, **options):
+    def __init__(self, model_path, db_path, *, model_id, sites=None, timeout=30, index_sources=False, **options):
         from importlib.metadata import version
         from sglang.srt.entrypoints.engine import Engine
         if version("sglang").split("+")[0] != "0.5.21":
@@ -198,6 +184,7 @@ class Session:
             child.close()
         try:
             available = self._adapter.send("discover")
+            self.sources = self._adapter.send("sources") if index_sources else None
             if not available:
                 raise ValueError("no compatible execution boundaries")
             if sites is None:

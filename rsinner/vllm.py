@@ -4,6 +4,12 @@ from .bindings import EagerBindings, weight_signature
 
 
 class WorkerExtension:
+    def rsi_discover(self, with_sources=False):
+        from .discovery import inventory, source_index
+        model = self.model_runner.get_model()
+        sites = inventory(model)
+        return source_index(model, sites) if with_sources else sites
+
     def rsi_install(self, manifest):
         if not self.vllm_config.model_config.enforce_eager:
             raise RuntimeError("only eager workers supported")
