@@ -7,6 +7,7 @@ from statistics import median
 import sys
 
 from .runtime import identity, plan
+from .replica import check_capture
 
 
 def check(condition, reason):
@@ -49,7 +50,7 @@ def audit(path):
     check(len({r["worker"] for r in initial}) == count, "duplicate worker")
     registry = [{"rank": r["rank"], "pid": r["pid"], "worker": r["worker"],
                  "nparam": r["nparam"], "pointers": r["pointers"]} for r in initial]
-    check(all(s["ranks"] == registry for s in states.values()), "resident identity mismatch")
+    check(head in states and all(s["ranks"] == registry for s in states.values()), "resident identity mismatch")
     signatures = {}
     eviction_count = 0
 
@@ -104,6 +105,7 @@ def audit(path):
             expected += ["decide_commit", "commit", "committed"]
         check([p for p, _ in phases] == expected, f"incomplete phases for {label}")
         check(timing["decision"] == expected[-1], "wrong terminal status")
+        strategy = None
         for p, data in phases:
             if p == "canary":
                 key = target if data["kind"] in ("apply", "restore") else active
@@ -121,9 +123,17 @@ def audit(path):
             if p == "worker_failure":
                 check([r["rank"] for r in rows if r.get("error")] == [count-1]
                       and label == "fail-"+op, "wrong injected fault")
-            if op == "materialize":
-                check(len({(r["action"], r["evicted"], tuple(r["resident"])) for r in rows}) == 1,
-                      "graph cache disagreement")
+            if p == "prepare":
+                votes = {(r["strategy"], tuple(r["resident"])) for r in rows}
+                check(len(votes) == 1, "graph vote disagreement")
+                strategy, resident = votes.pop()
+                check(strategy == ("reuse" if target in resident else "recapture"), "incorrect vote")
+            if p == "materialize":
+                try:
+                    check_capture(head, strategy, versions[target], scope, rows)
+                except RuntimeError as err:
+                    raise ValueError(str(err)) from err
+                check(timing["evicted"] == bool(rows[0]["evicted"]), "incorrect eviction flag")
                 eviction_count += int(bool(rows[0]["evicted"]))
             for r in rows:
                 init = initial[r["rank"]]

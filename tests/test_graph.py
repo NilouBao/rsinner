@@ -1,13 +1,29 @@
 import unittest
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE, merge_graphs, subset, make_room
+from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE, checkpoint_descriptor, merge_graphs, subset, make_room
 from rsinner import Slots, identity
 from rsinner.graph_audit import validate_events
 
 
 class TestGraph(unittest.TestCase):
+    def test_layout_and_checkpoint_are_distinct(self):
+        with tempfile.TemporaryDirectory() as work:
+            cfg = SimpleNamespace(model=work, dtype="bfloat16", hf_text_config=SimpleNamespace(hidden_size=512))
+            first = identity(checkpoint_descriptor(cfg))
+            cfg.hf_text_config.hidden_size = 1024
+            second = identity(checkpoint_descriptor(cfg))
+            self.assertNotEqual(first, second)
+            path = Path(work)/"config.json"
+            path.write_text('{"extra": 1}')
+            third = identity(checkpoint_descriptor(cfg))
+            path.write_text('{"extra": 2}')
+            self.assertNotEqual(third, identity(checkpoint_descriptor(cfg)))
+            self.assertNotEqual(identity(checkpoint_descriptor(cfg, "a")), identity(checkpoint_descriptor(cfg, "b")))
+
     def test_limit_pins_baseline_and_active(self):
         banks = {v: Bank(SimpleNamespace(graphs={}, run_fullgraph=lambda d: d), object())
                  for v in ("base", "active", "cold", "hot")}

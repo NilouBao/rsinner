@@ -2,6 +2,7 @@
 import copy
 from collections import Counter
 import hashlib
+from pathlib import Path
 import time
 
 from .bindings import weight_signature
@@ -20,6 +21,25 @@ MARK = """def build(deps):
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
+
+
+def checkpoint_descriptor(config, revision=None):
+    """Same across ranks. A config hash describes layout, not the contents of weights."""
+    location = str(config.model)
+    text = getattr(config, "hf_text_config", None)
+    descriptor = dict(model_ref=location, dtype=str(config.dtype),
+                      revision=revision or getattr(config, "revision", None))
+    for field in ("hidden_size", "vocab_size", "num_hidden_layers", "num_attention_heads",
+                  "num_key_value_heads", "num_experts", "num_local_experts"):
+        value = getattr(text, field, None)
+        if isinstance(value, int):
+            descriptor[field] = value
+    config_path = Path(location) / "config.json"
+    if config_path.is_file():
+        descriptor["config_sha256"] = hashlib.sha256(config_path.read_bytes()).hexdigest()
+    require("hidden_size" in descriptor or "config_sha256" in descriptor,
+            "cannot identify model configuration")
+    return descriptor
 
 
 def subset(descs, sizes):
@@ -87,7 +107,8 @@ def make_room(banks, baseline, active, limit):
 
 
 class Experiment:
-    def __init__(self, worker, sites, batch_size=1, *, split=False, granular=True, max_banks=5):
+    def __init__(self, worker, sites, batch_size=1, *, split=False, granular=True, max_banks=5,
+                 checkpoint_revision=None):
         import torch
         from vllm_ascend.compilation import acl_graph
 
@@ -129,6 +150,7 @@ class Experiment:
                              slots={s: dict(source=NATIVE, deps=[]) for s in sites})
         if split:
             self.manifest["host"].update(tp=pc.tensor_parallel_size,
+                                         checkpoint=checkpoint_descriptor(cfg.model_config, checkpoint_revision),
                                          ep=bool(getattr(pc, "enable_expert_parallel", False)),
                                          granular=self.granular)
             self.manifest["slots"] = {f"{s}@{n}": dict(source=NATIVE, deps=[])

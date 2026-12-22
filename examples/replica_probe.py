@@ -16,12 +16,21 @@ def log(kind, **row):
     print(kind, json.dumps(row, sort_keys=True), flush=True)
 
 
+def generate(engine, params, batch):
+    output = engine.generate([{"prompt_token_ids": [67, 23, 55, 11]} for _ in range(batch)],
+                             params, use_tqdm=False)
+    tokens = [list(r.outputs[0].token_ids) for r in output]
+    require(len(tokens) == batch and all(len(x) == 4 for x in tokens), "short output")
+    return tokens
+
+
 async def exercise(args, engine, params):
     sites = ["attention", "ffn"]
     inventory = engine.collective_rpc("rsi_graph", args=("discover",))
     require(len(inventory) == args.tp and all(x == inventory[0] for x in inventory),
             "different per-rank inventories")
-    link = GraphReplica(engine, args.tp, sites, batch_size=2, granular=not args.full, max_banks=3)
+    link = GraphReplica(engine, args.tp, sites, batch_size=2, granular=not args.full, max_banks=3,
+                        checkpoint_revision=getattr(args, "checkpoint_revision", None))
     log("LAYOUT", count=len(inventory[0]), host=link.manifest["host"])
     known = {}
     reject_once = False
@@ -32,11 +41,8 @@ async def exercise(args, engine, params):
         for batch in (1, 2):
             before = link.snapshots()
             # This is the controller's internal canary, allowed while public calls are fenced.
-            output = engine.generate([{"prompt_token_ids": [67, 23, 55, 11]} for _ in range(batch)],
-                                     params, use_tqdm=False)
+            tokens = generate(engine, params, batch)
             after = link.snapshots()
-            tokens = [list(r.outputs[0].token_ids) for r in output]
-            require(len(tokens) == batch and all(len(x) == 4 for x in tokens), "short output")
             ranks = []
             for root, a, b in zip(link.initial, before, after):
                 require(all(b[k] == root[k] for k in ("rank", "nparam", "pointers", "pid", "worker")),
@@ -167,7 +173,9 @@ async def exercise(args, engine, params):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--db", required=True)
+    parser.add_argument("--db")
+    parser.add_argument("--checkpoint-revision", help="Immutable weight revision or externally verified digest")
+    parser.add_argument("--native-only", action="store_true", help="Run the same inputs without a Worker extension")
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--tiny", action="store_true")
@@ -175,8 +183,13 @@ def main():
     parser.add_argument("--ep", action="store_true")
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
-    require(not Path(args.db).exists() and args.repeats > 0, "fresh database and positive repeats required")
+    if not args.native_only:
+        require(args.db and not Path(args.db).exists() and args.repeats > 0,
+                "fresh database and positive repeats required")
+    elif args.db:
+        parser.error("--native-only does not write a database")
     from vllm import LLM, SamplingParams
+    extension = {} if args.native_only else dict(worker_extension_cls="rsinner.aclgraph.GraphExtension")
     llm = LLM(model=args.tiny_path if args.tiny else "/model", skip_tokenizer_init=True,
               tensor_parallel_size=args.tp, enable_expert_parallel=args.ep,
               enforce_eager=False, async_scheduling=False, max_model_len=512,
@@ -184,10 +197,15 @@ def main():
               enable_prefix_caching=False, language_model_only=not args.tiny,
               compilation_config=dict(mode=0, cudagraph_mode="FULL_DECODE_ONLY",
                                       cudagraph_capture_sizes=[1, 2]),
-              worker_extension_cls="rsinner.aclgraph.GraphExtension", seed=42)
+              seed=42, **extension)
     try:
-        asyncio.run(exercise(args, llm, SamplingParams(temperature=0, max_tokens=4,
-                                                     ignore_eos=True, detokenize=False)))
+        params = SamplingParams(temperature=0, max_tokens=4, ignore_eos=True, detokenize=False)
+        if args.native_only:
+            for batch in (1, 2):
+                log("NATIVE", batch=batch, tokens=generate(llm, params, batch))
+            log("PASS", native_only=True, tp=args.tp, ep=args.ep)
+        else:
+            asyncio.run(exercise(args, llm, params))
     finally:
         llm.llm_engine.engine_core.shutdown()
 

@@ -147,6 +147,7 @@ class Loop:
                 raise RuntimeError("rank graph inventories differ")
         with self.db:
             self._event(tx, op, workers=rows, elapsed_ms=(time.perf_counter()-start)*1000)
+        return rows
 
     async def _change(self, base, target, kind):
         async with self.lock:
@@ -176,7 +177,10 @@ class Loop:
                 try:
                     await self._rpc("prepare", tx, base, base, target)
                     if getattr(self.adapter, "split_prepare", False):
-                        await self._rpc("materialize", tx, base, base, target)
+                        rows = await self._rpc("materialize", tx, base, base, target)
+                        validate = getattr(self.adapter, "verify_materialization", None)
+                        if validate:
+                            validate(tx, target, changed, rows)
                     if kind != "prewarm":
                         await self._rpc("activate", tx, base, new)
                         if self.state:

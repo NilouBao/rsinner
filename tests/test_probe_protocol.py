@@ -9,8 +9,9 @@ import unittest
 from unittest.mock import patch
 
 from examples import replica_probe
-from rsinner import Slots, identity
-from rsinner.aclgraph import Bank, Experiment, GraphExtension, NATIVE, make_room
+from rsinner import Loop, Slots, identity
+from rsinner.aclgraph import Bank, Experiment, GraphExtension, NATIVE, MARK, make_room
+from rsinner.replica import GraphReplica
 from rsinner.replica_audit import audit
 
 
@@ -91,6 +92,46 @@ class Engine:
 
 
 class TestProbeProtocol(unittest.IsolatedAsyncioTestCase):
+    def test_native_control_does_not_install_plugin(self):
+        from unittest.mock import Mock
+        engine = Mock()
+        engine.generate.side_effect = lambda prompts, *_args, **_kw: [
+            SimpleNamespace(outputs=[SimpleNamespace(token_ids=[1, 2, 3, 4])]) for _ in prompts]
+        vllm = SimpleNamespace(LLM=Mock(return_value=engine), SamplingParams=Mock())
+        with patch.dict("sys.modules", vllm=vllm), patch.object(replica_probe, "log"), \
+                patch("sys.argv", ["probe", "--native-only", "--tiny", "--ep"]):
+            replica_probe.main()
+        self.assertNotIn("worker_extension_cls", vllm.LLM.call_args.kwargs)
+        self.assertTrue(vllm.LLM.call_args.kwargs["enable_expert_parallel"])
+        self.assertEqual([len(c.args[0]) for c in engine.generate.call_args_list], [1, 2])
+        engine.collective_rpc.assert_not_called()
+        engine.llm_engine.engine_core.shutdown.assert_called_once()
+
+    async def test_divergence_after_capture_never_activates(self):
+        fake = SimpleNamespace(inference_mode=nullcontext, npu=SimpleNamespace(synchronize=lambda: None))
+        for field, corrupt in [("recaptured", [2]), ("action", "reuse"), ("resident", []), ("evicted", "other")]:
+            with self.subTest(field=field), patch.dict("sys.modules", torch=fake):
+                engine = Engine()
+                link = GraphReplica(engine, 2, ["attention", "ffn"], 2, granular=True)
+                loop = Loop(":memory:", link, link.manifest)
+                self.addCleanup(loop.db.close)
+                original = engine.collective_rpc
+
+                def tamper(method, args, **kwargs):
+                    rows = original(method, args, **kwargs)
+                    if args[:2] == ("group", "materialize"):
+                        rows[1][field] = corrupt
+                    return rows
+
+                engine.collective_rpc = tamper
+                with self.assertRaisesRegex(RuntimeError, "capture or eviction mismatch"):
+                    await loop.apply(loop.head, {"attention@1": MARK})
+                self.assertEqual(link.base, loop.head)
+                self.assertFalse(link.fenced)
+                self.assertNotIn("activate", [row["phase"] for row in loop.history()])
+                self.assertEqual(loop.history()[-1]["phase"], "aborted")
+                self.assertTrue(all(r["version"] == link.base for r in link.snapshots()))
+
     async def test_real_controller_and_injected_failures(self):
         fake = SimpleNamespace(inference_mode=nullcontext, npu=SimpleNamespace(synchronize=lambda: None))
         for full in (True, False):

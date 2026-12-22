@@ -5,6 +5,24 @@ from .runtime import identity
 from .state import StatePolicy
 
 
+def check_capture(baseline, action, candidate, changed, rows):
+    """Same checks for live ranks and offline replay of transaction receipts."""
+    key = identity(candidate)
+    host = candidate["host"]
+    sizes = (sorted({int(k.rsplit("@", 1)[1]) for k in changed}) if host["granular"]
+             else list(range(1, host["bucket"]+1)))
+    first = rows[0]
+    resident = first["resident"]
+    if (action not in ("reuse", "recapture") or key not in resident or baseline not in resident
+            or len(set(resident)) != len(resident)):
+        raise RuntimeError("graph cache does not match the prepare vote")
+    for r in rows:
+        if (r["action"] != action or r["resident"] != resident or r["version"] not in resident
+                or r["evicted"] != first["evicted"] or r["evicted"] in resident
+                or r["recaptured"] != (sizes if action == "recapture" else [])):
+            raise RuntimeError("rank capture or eviction mismatch")
+
+
 class GraphReplica:
     """Collective prepare vote before any rank enters an HCCL graph capture."""
     split_prepare = True
@@ -16,6 +34,7 @@ class GraphReplica:
         self.fenced = True
         self.lost = False
         self._fault = None
+        self._vote = None
         manifests = self._rpc("install_group", sites, batch_size, **options)
         if (len(manifests) != tp or len({identity(m) for m in manifests}) != 1
                 or manifests[0]["host"]["tp"] != tp):
@@ -99,7 +118,17 @@ class GraphReplica:
         if any(r.get("fatal") for r in rows):
             self.lost = True
             raise ConnectionError("capture failed, retire all ranks")
+        if op == "prepare" and rows and not any(r.get("error") for r in rows):
+            self._vote = (tx, rows[0]["strategy"])
+        if op in ("abort", "commit"):
+            self._vote = None
         return rows
+
+    def verify_materialization(self, tx, candidate, changed, rows):
+        """Validate actual cache contents and capture scope before activating any rank."""
+        if not self._vote or self._vote[0] != tx:
+            raise RuntimeError("missing graph prepare vote")
+        check_capture(self.base, self._vote[1], candidate, changed, rows)
 
     def generate(self, *args, **kwargs):
         if self.fenced or self.lost or self._owner != threading.get_ident():
