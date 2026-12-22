@@ -1,0 +1,20 @@
+__pycache__/
+*.sqlite*
+*.egg-info/
+build/
+dist/
+.venv/
+results/
+*.log
+*.py[cod]
+*.env
+.env.*
+*.pem
+*.key
+*.tar.gz
+*.jsonl
+samples.json
+# One-off lease watchers tied to the original experiment host
+examples/lease_probe.sh
+lab2/start.sh
+lab2/container.sh

@@ -1,0 +1,324 @@
+<style>
+#review{--sea:#05766e;--native:#2262a1;--candidate:#b45014;--soft:#edf4f5;--edge:#dce6e9}
+#review h2{margin:28px 0 12px;font-size:23px}
+#review h3{margin:0;font-size:18px}
+#review .box{background:#fff;border-radius:16px;border:1px solid var(--edge);padding:20px 24px;margin:12px 0 18px}
+#review .flex{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}
+#review .spread{justify-content:space-between}
+#review .tagline{font-size:15px;line-height:1.75;color:#375363;margin:8px 0}
+#review .tagline b{font-size:16px}
+#review .filters{display:flex;gap:4px;padding:4px;background:var(--soft);border-radius:11px;flex-wrap:wrap}
+#review button,#review select{font:500 14px/1.5 "Microsoft YaHei",sans-serif;border:1px solid #c7d7df;border-radius:8px;background:#fff;color:#19415b;padding:6px 12px;max-width:100%;cursor:pointer}
+#review button:disabled{opacity:.42;cursor:default}
+#review button:enabled:hover{border-color:var(--sea)}
+#review .filters button{border:0;background:none;color:#315266}
+#review .filters button[aria-pressed=true]{background:#153d50;color:white}
+#review .key{font-size:14px;color:#425f71;margin:12px 0 0}
+#review .key span:first-child{color:var(--native)}
+#review .key span:nth-child(2){color:var(--candidate)}
+#review #plot{width:100%;min-width:0;cursor:crosshair;touch-action:pan-y;display:block}
+#review #plot text{font:12px "Microsoft YaHei",sans-serif;fill:#52697a}
+#review #plot .ph{font-size:14px;fill:#173c50;font-weight:bold}
+#review .focus{background:#f0f6f7;border-radius:10px;padding:12px 16px;font-size:14px;overflow-wrap:anywhere}
+#review .focus a{font-weight:bold}
+#review .focus p{margin:3px 0}
+#review .scrub{display:flex;align-items:center;gap:10px;margin:0 0 10px}
+#review input{flex:1;min-width:20px;accent-color:var(--sea)}
+#review .explain{margin:10px 0 0;font-size:14px;color:#44606f}
+#review .phase td:nth-child(4),#review .phase th:nth-child(4){white-space:normal;text-align:left;min-width:255px}
+#review .phase td:nth-child(2){white-space:nowrap}
+#review .phase td:first-child{font-weight:bold;color:#125965}
+#review .phase .scroll{margin-bottom:6px}
+#review .verdict{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:12px 0}
+#review .verdict section{padding:16px 18px;background:white;border-radius:14px;border:1px solid var(--edge)}
+#review .verdict section p{font-size:14px;line-height:1.75;margin:6px 0 0}
+#review .verdict section strong{font-size:24px;letter-spacing:0;margin:3px 0}
+#review .warning{background:#fff3df;border-left:4px solid #ce8123;color:#704618}
+#review .route{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;margin:15px 0}
+#review .route code{padding:5px 9px;border-radius:5px;background:#e8f1f3;color:#174e63;font-size:14px}
+#review .route b{margin-right:auto}
+#review .lineage-actions{margin-top:12px}
+#review .break{overflow-wrap:anywhere;font-size:14px}
+#review pre{background:#edf4f5;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:8px;padding:12px 14px;line-height:1.55;font-size:14px}
+#review details{margin-top:12px;padding-bottom:0}
+#review .rank-table td,#review .rank-table th{padding:7px 10px}
+#review .rank-table td:nth-child(2){white-space:nowrap}
+#review .rank-table tr:nth-child(even){background:#f3f8fa}
+#review .green{color:#067466}
+#review .red{color:#a3481c}
+#review .small{font-size:14px}
+#review .scopelabel{font-size:14px}
+#review .scopelabel select{margin-left:6px}
+#review .currentline{padding-top:6px;color:#375568}
+#review .jump{margin-top:10px}
+#review [hidden]{display:none}
+@media(max-width:780px){
+#review .box{padding:14px}
+#review .verdict{grid-template-columns:1fr}
+#review h2{font-size:21px}
+#review .flex{gap:7px 10px}
+#review .focus{padding:9px 10px}
+#review button,#review select{padding:7px 9px;font-size:14px}
+#review .filters{gap:0}
+#review .route b{width:100%}
+#review .scopelabel{display:flex;align-items:center;gap:5px}
+#review .scrub{gap:6px}
+}
+@media print{#review .scrub,#review button,#review select{display:none}#review .box{break-inside:avoid}}
+</style>
+<div id="review">
+<p class="tagline"><b>采样插件可以在常驻引擎内切换并回滚。</b> 158 次候选下发均有执行记录。59 次回滚均恢复到原版本，其中 43 次随后处理了请求。吞吐上升主要来自增大预填充预算，这项调整需要重启引擎。</p>
+<div class="box" id="trend">
+  <div class="flex spread">
+    <h3 id="measure">逐轮输出吞吐</h3>
+    <div class="filters" role="group" aria-label="性能指标">
+      <button data-metric="tps" aria-pressed="true">吞吐 ↑</button>
+      <button data-metric="tpot" aria-pressed="false">TPOT ↓</button>
+      <button data-metric="ttft" aria-pressed="false">TTFT ↓</button>
+    </div>
+    <label class="scopelabel">范围<select id="scope">
+      <option value="confirm">正式复测 · 167 轮</option>
+      <option value="all">全部测量 · 327 轮</option>
+      <option value="pairs">同引擎配对 · 77 对</option>
+    </select></label>
+  </div>
+  <div class="flex key" id="series"><span>● 原生采样</span><span>◆ 热更候选</span><span id="ref"></span></div>
+  <div class="flex key" id="pair-key" hidden><span class="green">▲ 改善</span><span class="red">▼ 退步</span><span>虚线为同一引擎的原生采样</span></div>
+  <svg id="plot" role="img" aria-label="按复测轮次显示吞吐和基线"></svg>
+  <div class="scrub">
+    <button id="prev" aria-label="查看上一项">上一个</button>
+    <input id="slider" type="range" min="1" value="1" max="167" aria-label="查看轮次">
+    <button id="next" aria-label="查看下一项">下一个</button>
+  </div>
+  <div class="focus" id="point" aria-live="polite"></div>
+  <p class="explain" id="scope-note"></p>
+  <noscript>启用 JavaScript 后可查看每轮曲线。下表和后文保留分阶段结果及逐轮记录。</noscript>
+</div>
+<h2 id="dictionary">B、G、K、L、M、N 分别跑了什么？</h2>
+<p>字母按建引擎的先后顺序编号。A 到 N 共尝试 14 次，以下 6 次进入测量，另外 8 次启动失败或中止，见<a href="#s3">逐轮实验记录</a>。每次启动都建立独立的原生采样基线。只有在同一字母内切换采样策略，才是本次验证的热更新。</p>
+<div class="phase">@@STAGES@@</div>
+<p class="explain">每轮正式复测固定四个请求，共输出 1,969 个 token。R04 等编号表示采样候选。日志中的 B036.1A 表示该阶段第 36 对复测的第二次运行，末尾 A 表示原生，B 表示候选。它与引擎阶段 B 分开编号。</p>
+<aside><b>整体吞吐提高了，插件本身的收益较小。</b> B → N 保留原生采样，吞吐从 244.28 提至 276.20 token/s，提升 13.1%。N 内的 R04 在 36 对复测中吞吐提高 0.72%，TPOT 降低 0.99%，后者的 95% 重采样区间为 −0.15% 至 +2.28%，仍包含零。</aside>
+<h2 id="bridge">外接内环做到了什么？</h2>
+<div class="verdict">
+  <section><small>热更新 · 候选执行</small><strong>@@apply@@ / @@apply@@</strong><p>每次下发后均命中候选分支，包含重复切换和诊断。@@distinct_candidates@@ 种策略共命中 @@applied_fast@@ 次。下发用时中位数 @@apply_p50@@ ms。</p></section>
+  <section><small>回滚 · 原版已提交</small><strong>@@restore@@ / @@restore@@</strong><p>恢复后的版本与本阶段初始版本完全一致，中位耗时 @@restore_p50@@ ms。@@restore_with_requests@@ 次有后续请求，@@restore_without_requests@@ 次仅验证了版本和执行表。</p></section>
+  <section><small>追溯 · 轮次可关联</small><strong>327 / 327</strong><p>每轮可查请求、采样策略、版本及 SQLite 评测记录。初始轮明确标记初始版本。6 个版本库最终都回到基线，待处理事务为零。</p></section>
+</div>
+<p><b>实际替换的内容</b>　vLLM-Ascend 在启动时接入 <code>ModelRunner.sample</code>。rsinner 等待请求结束并暂停生成，把新包装函数提交到 8 个进程的执行表，再恢复生成。包装函数调用预先随插件加载的策略实现。217 次切换分别检查了 8 个进程，1,736 份前后对照均显示采样函数对象发生变化，进程 PID 和参数地址摘要按阶段保持不变。</p>
+<p><b>实际执行的证据</b>　请求固定在 Rank 0。8 个 Rank 都确认切换，只有 Rank 0 的采样计数增长。@@restore_with_requests@@ 次有后续请求的回滚共处理 @@restore_requests@@ 个请求，记录 @@restored_calls@@ 次采样调用，候选路径命中为零。其余 16 次中，13 次属于 B 阶段短筛后立即再切换，3 次是 G、K、L 的退出前恢复。</p>
+<aside class="warning"><b>验证边界</b>　本次实机验证覆盖请求间的采样策略热切换与显式回滚。没有在线替换图内算子、权重或并行配置，也未验证并发流量下无停顿切换、故障自动回退或整段输出逐 token 一致。版本库可以追踪历史，但不提供防篡改保证。</aside>
+<div id="journal" class="box">
+  <div class="flex spread">
+    <h3>查看一次真实切换</h3>
+    <div class="flex">
+      <button id="back-tx" aria-label="上一笔切换">上一笔</button>
+      <select id="tx-select" aria-label="选择热更新或回滚事务"></select>
+      <button id="forward-tx" aria-label="下一笔切换">下一笔</button>
+    </div>
+  </div>
+  <p class="explain">可从第 216 笔下发和第 217 笔回滚开始核对。切换号按整个实验连续编号，和全局测量轮号分别计数。</p>
+  <div class="flex lineage-actions">
+    <button id="go-apply">N · 下发 R04</button>
+    <button id="go-restore">N · 回滚后有请求</button>
+    <button id="go-status">B · 回滚后无请求</button>
+  </div>
+  <div id="tx-summary" aria-live="polite"></div>
+  <div class="break" id="tx-meta"></div>
+  <details><summary>对照切换前后的实际函数代码</summary>
+    <p class="small">以下是两份版本快照中的 sample 源码。两者依赖相同的插件实现，策略由 dispatch 的第一个参数选择。完整实现可在证据包内对应阶段的代码归档中查看。</p>
+    <div class="break">切换前　<code id="old-sha"></code></div>
+    <pre id="old-source"></pre>
+    <div class="break">切换后　<code id="new-sha"></code></div>
+    <pre id="new-source"></pre>
+    <div class="break" id="plugin-sha"></div>
+  </details>
+  <details><summary>查看 8 个 Rank 的进程与函数对象</summary>
+    <div class="scroll rank-table"><table>
+      <thead><tr><th>Rank</th><th>PID</th><th>参数地址摘要前缀</th><th>切换前函数 ID</th><th>切换后函数 ID</th><th>提交回执</th></tr></thead>
+      <tbody id="rank-rows"></tbody>
+    </table></div>
+    <p class="explain">同一 Rank 在同一阶段内核对。对象 ID 来自 worker 报告的 Python id。回滚会重新构建函数，以版本哈希相同、候选分支停止命中作为恢复证据，函数 ID 无需回到早先数值。</p>
+  </details>
+  <p class="small"><a href="rsinner/results/run2h/transactions.csv" download>下载逐笔事务</a>　<a href="rsinner/results/run2h/rounds.csv" download>下载逐轮数据</a>　<a href="rsinner/results/run2h/requests.csv" download>下载请求索引</a></p>
+</div>
+</div>
+<script id="review-data" type="application/json">@@DATA@@</script>
+<script>
+(()=> {
+"use strict";
+const $=id=>document.getElementById(id);
+const {rounds,changes,hosts,sources,names,labels,baseline}=JSON.parse($("review-data").textContent);
+const kinds={base:"首轮基线",screen:"短筛",verify:"全长验证",profile:"计时诊断",confirm:"正式复测",shadow:"逐步核对"};
+const metrics={tps:["输出吞吐","token/s",2],tpot:["TPOT","ms/token",3],ttft:["TTFT","ms",1]};
+const confirmed=rounds.filter(r=>r.confirm_no);
+const buckets=new Map();
+for(const r of confirmed){
+  if(r.phase==="B")continue;
+  const key=r.phase+r.tag.split(".")[0];
+  if(!buckets.has(key))buckets.set(key,{phase:r.phase});
+  buckets.get(key)[r.method==="stock"?"a":"b"]=r;
+}
+const pairs=Array.from(buckets.values()).filter(r=>r.a&&r.b);
+let metric="tps",scope="confirm",list=confirmed,selected=confirmed.length-2,geometry;
+const fmt=(x,k=metric)=>x.toFixed(metrics[k][2]);
+const gain=(a,b)=>(b/a-1)*(metric==="tps"?100:-100);
+const sign=x=>(x>0?"+":"")+x.toFixed(2)+"%";
+const value=r=>scope==="pairs"?gain(r.a[metric],r.b[metric]):r[metric];
+const svg=$("plot");
+const txSelect=$("tx-select");
+const buttons=Array.from(document.querySelectorAll("#review [data-metric]"));
+for(const t of changes){
+  const action=t.op==="apply"?"下发 "+labels[t.method]:(t.requests?"回滚 · 有请求":"回滚 · 无请求");
+  txSelect.add(new Option("#"+t.switch_no+"   "+t.phase+" · "+action,t.switch_no));
+}
+function inspectTx(n){
+  const t=changes[n-1];
+  for(const key of ["old","new"]){
+    $(key+"-sha").textContent=t[key];
+    $(key+"-source").textContent=sources[t[key]].source;
+  }
+  $("plugin-sha").textContent="code-"+t.phase+".tar.gz → lab2/plugin.py　SHA-256　"+sources[t.new].plugin_sha256;
+  txSelect.value=n;
+  $("back-tx").disabled=n===1;
+  $("forward-tx").disabled=n===changes.length;
+  const to=t.op==="restore"?"回滚至原生":"下发 "+labels[t.method];
+  const impact=t.requests?
+    "全局轮 "+t.first_round+"–"+t.last_round+"　"+t.first_request+" 至 "+t.last_request+"　"+t.requests+" 个请求　候选命中 "+t.fast+" / "+t.calls+" 次采样":
+    "到下一次切换或退出前没有请求。仅确认 8 个进程的函数与版本已切换，缺少后续执行证据。";
+  $("tx-summary").innerHTML='<div class="route"><b>'+t.phase+" · "+to+"　"+t.local_time+"　"+t.ms.toFixed(2)+' ms</b><code>'+t.old.slice(0,12)+'</code> → <code>'+t.new.slice(0,12)+'</code></div>'+
+    '<div class="focus">'+impact+(t.requests?'　<a href="#trend" id="tx-point">看首轮表现 ↑</a>':'')+'</div>';
+  if(t.requests)$("tx-point").onclick=()=>openRound(t.first_round);
+  $("tx-meta").innerHTML='<p class="currentline">核对 '+t.inspect_ms.toFixed(2)+' ms　→　准备 '+t.prepare_ms.toFixed(2)+' ms　→　激活 '+t.activate_ms.toFixed(2)+' ms　→　确认 '+t.commit_ms.toFixed(2)+' ms　·　各步 8/8 回执</p>'+
+    '<div>事务 <code>'+t.tx+'</code>　·　<code>loop-'+t.phase+'.sqlite</code>　·　events 序号 '+t.seq_start+'–'+t.seq_commit+'</div>'+
+    '<div>目标版本 <code>'+t.new+'</code></div>';
+  $("rank-rows").innerHTML=hosts[t.phase].map((r,i)=>'<tr><td>'+r.rank+'</td><td>'+r.pid+'</td><td>'+r.ptr.slice(0,12)+'</td><td>'+t.workers[i][0]+'</td><td>'+t.workers[i][1]+'</td><td>已确认</td></tr>').join("");
+}
+txSelect.onchange=()=>inspectTx(+txSelect.value);
+$("back-tx").onclick=()=>inspectTx(+txSelect.value-1);
+$("forward-tx").onclick=()=>inspectTx(+txSelect.value+1);
+$("go-apply").onclick=()=>inspectTx(changes.length-1);
+$("go-restore").onclick=()=>inspectTx(changes.length);
+$("go-status").onclick=()=>inspectTx(changes.find(t=>t.op==="restore"&&!t.requests).switch_no);
+function label(r){
+  return r.phase+" · "+names[r.phase]+"　"+(r.confirm_no?"复测 "+r.confirm_no+"　":"")+"全局轮 "+r.round_no+"　"+r.tag+"　"+kinds[r.kind]+"　"+labels[r.method];
+}
+function inspectPoint(i){
+  selected=Math.max(0,Math.min(list.length-1,i));
+  const r=list[selected], pair=scope==="pairs",focus=pair?r.b:r;
+  $("prev").disabled=!selected;
+  $("next").disabled=selected===list.length-1;
+  $("slider").value=selected+1;
+  const desc=pair?"配对 "+(selected+1)+"　"+r.phase+" · "+names[r.phase]+"　全局轮 "+r.a.round_no+"（原生）与 "+r.b.round_no+"（"+labels[r.b.method]+"）":label(r);
+  const numbers=pair?"原生 "+fmt(r.a[metric])+" → 候选 "+fmt(r.b[metric])+" "+metrics[metric][1]+"　改善幅度 "+sign(value(r)):
+    fmt(r.tps,"tps")+" token/s　TPOT "+fmt(r.tpot,"tpot")+" ms　TTFT "+fmt(r.ttft,"ttft")+" ms"+(scope==="confirm"?"　相对 B 改善 "+sign(gain(baseline[metric],r[metric])):"");
+  const link=focus.switch_no?'<a id="open-tx" href="#journal">查切换 #'+focus.switch_no+' ↓</a>':"初始版本";
+  $("point").innerHTML='<b>'+desc+'</b><p>'+numbers+'</p><div class="small">'+(pair?"候选侧　":"")+focus.time+'　'+focus.first_request+" 至 "+focus.last_request+'　版本 <code>'+focus.version.slice(0,12)+'</code>　'+link+'</div>';
+  if(focus.switch_no)$("open-tx").onclick=()=>inspectTx(focus.switch_no);
+  const {x,y,top,bottom}=geometry;
+  const px=x(selected),py=y(value(r));
+  $("marker").setAttribute("d","M"+px+" "+top+"V"+bottom);
+  $("ring").setAttribute("cx",px);$("ring").setAttribute("cy",py);
+}
+function draw(){
+  const pair=scope==="pairs", all=scope==="all", w=Math.max(200,Math.round(svg.getBoundingClientRect().width)),h=w<520?272:306;
+  const left=w<500?40:48,right=w-12,top=39,bottom=h-38;
+  const values=list.map(value);
+  let min=Math.min(...values),max=Math.max(...values);
+  if(pair){min=Math.min(0,min);max=Math.max(max,0)}
+  const rough=(max-min)/5, power=10**Math.floor(Math.log10(rough));
+  const step=[1,1.5,2,2.5,3,4,5,6,8,10].find(d=>d*power>=rough)*power;
+  const lo=step*Math.floor(min/step), hi=step*Math.ceil(max/step);
+  const gap=(right-left)/list.length;
+  const x=i=>left+gap*(i+.5), y=v=>bottom-(v-lo)/(hi-lo)*(bottom-top);
+  geometry={x,y,top,bottom};
+  const text=(x,y,s,anchor="middle",cl="")=>'<text x="'+x+'" y="'+y+'" text-anchor="'+anchor+'" class="'+cl+'">'+s+'</text>';
+  const line=(x1,y1,x2,y2,c,extra="")=>'<line x1="'+x1+'" y1="'+y1+'" x2="'+x2+'" y2="'+y2+'" stroke="'+c+'" '+extra+'/>';
+  svg.setAttribute("viewBox","0 0 "+w+" "+h);
+  svg.setAttribute("height",h);
+  const title=pair?metrics[metric][0]+"改善幅度 · %":metrics[metric][0]+" · "+metrics[metric][1];
+  $("measure").textContent=title;
+  svg.setAttribute("aria-label",title+"，共 "+list.length+(pair?" 对":" 轮"));
+  $("series").hidden=pair;$("pair-key").hidden=!pair;
+  $("ref").textContent=all?"仅复测可直接比较":"┄ B 原生基线 "+fmt(baseline[metric]);
+  let body="";
+  const parts=[...new Set(list.map(r=>r.phase))];
+  for(const [j,ph] of parts.entries()){
+    const s=list.findIndex(r=>r.phase===ph),e=s+list.filter(r=>r.phase===ph).length;
+    const start=x(s)-gap/2,end=x(e)-gap/2;
+    if(j%2===0)body+='<rect x="'+start+'" y="6" width="'+(end-start)+'" height="'+(bottom-6)+'" fill="#f3f7f9"/>';
+    if(j)body+=line(start,6,start,bottom,"#d1dce3");
+    body+=text((start+end)/2,24,ph+(end-start>116?" · "+names[ph]:""),"middle","ph");
+  }
+  for(let i=0;i<=Math.round((hi-lo)/step);i++){
+    const v=lo+i*step;
+    body+=line(left,y(v),right,y(v),"#dfe8eb")+text(left-6,y(v)+4,Number(v.toFixed(3)),"end");
+  }
+  const ref=y(pair?0:baseline[metric]);
+  if(!all)body+=line(left,ref,right,ref,"#526678",'stroke-dasharray="6 4" stroke-width="1.5"');
+  if(!pair&&!all){
+    const paths={};
+    list.forEach((r,i)=>{
+      const key=r.phase+r.method;
+      (paths[key]??=[]).push(x(i)+","+y(value(r)));
+    });
+    for(const [key,pts] of Object.entries(paths)){
+      body+='<polyline points="'+pts.join(" ")+'" fill="none" stroke="'+(key.endsWith("stock")?"#2262a1":"#b45014")+'" stroke-width="1.1" opacity=".53"/>';
+    }
+  }
+  list.forEach((r,i)=>{
+    const px=x(i),v=value(r),py=y(v),size=w<500?1.9:all?2.45:3.2;
+    if(pair){
+      const c=v>=0?"#08776e":"#ae4916";
+      body+=line(px,ref,px,py,c,'stroke-width="'+Math.max(1.5,Math.min(5,gap*.59))+'"');
+      body+='<path d="M'+px+' '+py+'l-3 '+(v>=0?4:-4)+'h6Z" fill="'+c+'"/>';
+    }else if(r.method==="stock"){
+      body+='<circle cx="'+px+'" cy="'+py+'" r="'+size+'" fill="#2262a1"/>';
+    }else{
+      const k=size*1.25;
+      body+='<path d="M'+px+' '+(py-k)+'l'+k+' '+k+' -'+k+' '+k+' -'+k+' -'+k+'Z" fill="#b45014"/>';
+    }
+  });
+  const n=Math.max(3,Math.floor((right-left)/65));
+  const every=Math.max(1,Math.ceil(list.length/n/5)*5);
+  for(let j=0;j<=list.length;j++){
+    if(j===1||j===list.length||(j>1&&j%every===0&&(list.length-j)*gap>=30))body+=text(x(j-1),bottom+18,j);
+  }
+  body+=text((right+left)/2,h-2,pair?"配对序号":all?"全局测量轮号":"正式复测轮号");
+  body+='<path id="marker" stroke="#26495b" stroke-dasharray="2 3" fill="none"/><circle id="ring" r="6" stroke="#173d52" fill="none" stroke-width="1.7"/>';
+  svg.innerHTML=body;
+  $("slider").max=list.length;
+  $("scope-note").textContent=pair?"每对都是同一引擎的原生与候选。正值代表改善。B 没有入围候选，N 最后一轮没有配对，均不计入。":"点击图上任一点或拖动滑块查看记录。"+(all?"包含短筛、诊断和额外逐步校验，负载不同，不宜据此判断加速。":"每点为一轮四请求复测。只连接同一引擎内的同一采样策略，分界表示重建引擎。");
+  inspectPoint(selected);
+}
+function setScope(s,i){
+  scope=s;$("scope").value=s;
+  list=scope==="pairs"?pairs:scope==="all"?rounds:confirmed;
+  selected=i??list.length-1;
+  draw();
+}
+function openRound(n){
+  const r=rounds[n-1];
+  if(r.confirm_no)setScope("confirm",r.confirm_no-1);else setScope("all",n-1);
+}
+buttons.forEach(b=>b.onclick=()=>{
+  metric=b.dataset.metric;
+  buttons.forEach(el=>el.setAttribute("aria-pressed",String(b===el)));
+  draw();
+});
+$("scope").onchange=()=>{
+  const r=scope==="pairs"?list[selected].b:list[selected],s=$("scope").value;
+  const i=s==="pairs"?pairs.findIndex(p=>p.a===r||p.b===r):s==="confirm"?(r.confirm_no||0)-1:r.round_no-1;
+  setScope(s,i<0?undefined:i);
+};
+$("slider").oninput=e=>inspectPoint(+e.target.value-1);
+$("prev").onclick=()=>inspectPoint(selected-1);
+$("next").onclick=()=>inspectPoint(selected+1);
+svg.addEventListener("click",e=>{
+  const x=e.clientX-svg.getBoundingClientRect().left;
+  inspectPoint(Math.round((x-geometry.x(0))/(geometry.x(1)-geometry.x(0))));
+});
+draw();inspectTx(changes.length);
+new ResizeObserver(draw).observe(svg);
+})();
+</script>

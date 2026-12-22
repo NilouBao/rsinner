@@ -1,0 +1,83 @@
+"""CPU reference adapter. Each rank owns one long-lived process."""
+import asyncio
+import multiprocessing as mp
+import threading
+from .runtime import Slots
+
+
+def _worker(conn, rank, initial):
+    slots = Slots(rank, initial)
+    while True:
+        request = conn.recv()
+        if request is None:
+            return
+        op, args, fail = request
+        try:
+            if fail and op == "activate":
+                raise RuntimeError(f"injected {op} failure before switch on rank {rank}")
+            result = slots.call(*args) if op == "call" else slots.rpc(op, *args)
+            if fail:
+                raise RuntimeError(f"injected {op} failure on rank {rank}")
+            conn.send((True, result))
+        except Exception as exc:
+            conn.send((False, repr(exc)))
+
+
+class Local:
+    def __init__(self, initial, count=2):
+        self.ranks = set(range(count))
+        self.paused, self.fail = False, set()
+        self.io = threading.Lock()
+        self.workers = []
+        ctx = mp.get_context("spawn")
+        for rank in range(count):
+            parent, child = ctx.Pipe()
+            p = ctx.Process(target=_worker, args=(child, rank, initial), daemon=True)
+            p.start()
+            child.close()
+            self.workers.append((parent, p))
+
+    def close(self):
+        for conn, p in self.workers:
+            try:
+                conn.send(None)
+            except OSError:
+                pass
+            p.join(2)
+            if p.is_alive():
+                p.terminate()
+                p.join()
+            conn.close()
+
+    async def pause(self):
+        self.paused = True
+
+    async def resume(self):
+        self.paused = False
+
+    def _send(self, op, args):
+        with self.io:
+            if op == "call" and self.paused:
+                raise RuntimeError("engine paused")
+            return self._exchange(op, args)
+
+    def _exchange(self, op, args):
+        for i, (conn, _) in enumerate(self.workers):
+            conn.send((op, args, (op, i) in self.fail))
+        replies = []
+        for conn, _ in self.workers:
+            if not conn.poll(10):
+                raise TimeoutError(op)
+            replies.append(conn.recv())
+        errors = [v for ok, v in replies if not ok]
+        if errors:
+            raise RuntimeError(errors)
+        return [v for _, v in replies]
+
+    async def broadcast(self, op, tx=None, base=None, candidate=None):
+        return await asyncio.to_thread(self._send, op, (tx, base, candidate))
+
+    async def call(self, *args):
+        if self.paused:
+            raise RuntimeError("engine paused")
+        return await asyncio.to_thread(self._send, "call", args)

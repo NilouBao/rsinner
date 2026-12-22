@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="1390" viewBox="0 0 1500 1390">
+<rect x="0" y="0" width="1500" height="1390" rx="0" fill="#f3f6fa" stroke="none"/>
+<rect x="0" y="0" width="1500" height="136" rx="0" fill="#112941" stroke="none"/>
+<text x="48" y="63.6" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="40" font-weight="700" text-anchor="start" fill="#ffffff">rsinner   /   推理优化内环架构</text>
+<text x="50" y="109.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="400" text-anchor="start" fill="#cfdfef">控制器管理版本与事务，常驻 Worker 在已注册的执行点切换实现。</text>
+<text x="1190" y="60.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#ffffff">v0.1.0   /   当前实现</text>
+<text x="1190" y="107.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#b3d5ff">Qwen3.5-4B  ·  Eager</text>
+<rect x="40" y="166" width="1420" height="92" rx="16" fill="#ffffff" stroke="#ccd9e7"/>
+<text x="65" y="220.84" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" text-anchor="start" fill="#112941">实验调用方</text>
+<text x="245" y="219.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="start" fill="#225dc0">demo.py   /   experiment()</text>
+<text x="632" y="219.48" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#112941">提交候选代码</text>
+<path d="M782 212 L829 212" stroke="#225dc0" stroke-width="2.5"/><polygon points="829,212 818.4120056966785,206.3524893419461 818.4120056966785,217.6475106580539" fill="#225dc0"/>
+<text x="852" y="219.48" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#112941">运行推理并记录结果</text>
+<path d="M1074 212 L1121 212" stroke="#225dc0" stroke-width="2.5"/><polygon points="1121,212 1110.4120056966785,206.3524893419461 1110.4120056966785,217.6475106580539" fill="#225dc0"/>
+<text x="1146" y="219.48" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#112941">保留版本或主动恢复</text>
+<path d="M530 259 L530 291" stroke="#225dc0" stroke-width="2.5"/><polygon points="530,291 535.6475106580539,280.41200569667853 524.3524893419461,280.41200569667853" fill="#225dc0"/>
+<rect x="40" y="292" width="990" height="266" rx="16" fill="#e7effe" stroke="#c5d6f5"/>
+<text x="64" y="335.84" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" text-anchor="start" fill="#225dc0">01    通用控制器   ·   Loop</text>
+<text x="724" y="333.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#455f79">control.py  /  runtime.py</text>
+<rect x="62" y="359" width="294" height="94" rx="16" fill="#ffffff" stroke="none"/>
+<text x="209" y="393.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#112941">校验版本</text>
+<text x="209" y="429.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="middle" fill="#455f79">base 与 head 比对</text>
+<path d="M358 406 L385 406" stroke="#225dc0" stroke-width="2.5"/><polygon points="385,406 374.41200569667853,400.3524893419461 374.41200569667853,411.6475106580539" fill="#225dc0"/>
+<rect x="387" y="359" width="294" height="94" rx="16" fill="#ffffff" stroke="none"/>
+<text x="534" y="393.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#112941">规划变更</text>
+<text x="534" y="429.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="middle" fill="#455f79">沿显式依赖找消费者</text>
+<path d="M683 406 L710 406" stroke="#225dc0" stroke-width="2.5"/><polygon points="710,406 699.4120056966785,400.3524893419461 699.4120056966785,411.6475106580539" fill="#225dc0"/>
+<rect x="712" y="359" width="294" height="94" rx="16" fill="#ffffff" stroke="none"/>
+<text x="859" y="393.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#112941">协调事务</text>
+<text x="859" y="429.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="middle" fill="#455f79">汇总所有 Rank 回执</text>
+<text x="65" y="492.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#225dc0">正常路径</text>
+<text x="185" y="493.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#112941">暂停  →  检查  →  准备候选  →  激活  →  持久化提交决定  →  确认  →  恢复</text>
+<text x="65" y="533.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#225dc0">异常路径</text>
+<text x="185" y="534.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#112941">提交前可撤销的错误触发 abort。状态无法确认时锁定后续变更。</text>
+<path d="M1031 401 L1071 401" stroke="#6745a0" stroke-width="2.5"/><polygon points="1071,401 1060.4120056966785,395.3524893419461 1060.4120056966785,406.6475106580539" fill="#6745a0"/>
+<rect x="1072" y="292" width="388" height="266" rx="16" fill="#f1ecfa" stroke="#ded1f1"/>
+<text x="1095" y="336.84" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" text-anchor="start" fill="#6745a0">持久化   ·   SQLite</text>
+<text x="1096" y="388.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#6745a0">versions</text>
+<text x="1227" y="388.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">源码清单与哈希</text>
+<text x="1096" y="432.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#6745a0">head</text>
+<text x="1227" y="432.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">已决定的版本</text>
+<text x="1096" y="476.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#6745a0">pending</text>
+<text x="1227" y="476.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">未结束事务</text>
+<text x="1096" y="520.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#6745a0">events</text>
+<text x="1227" y="520.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">回执、耗时与评测</text>
+<path d="M531 559 L531 591" stroke="#225dc0" stroke-width="2.5"/><polygon points="531,591 536.6475106580539,580.4120056966785 525.3524893419461,580.4120056966785" fill="#225dc0"/>
+<rect x="40" y="592" width="1420" height="265" rx="16" fill="#ffffff" stroke="#ccd9e7"/>
+<text x="65" y="634.84" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" text-anchor="start" fill="#225dc0">02    适配层   ·   Adapter</text>
+<text x="696" y="633.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#455f79">统一接口    pause()    /    broadcast()    /    resume()</text>
+<rect x="62" y="660" width="434" height="170" rx="16" fill="#e4f5f0" stroke="none"/>
+<text x="80" y="698.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#007967">Local</text>
+<text x="80" y="733.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#007967">双进程测试通过</text>
+<text x="80" y="775.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">多进程管道 → Slots.rpc</text>
+<text x="80" y="809.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#455f79">合成函数验证一致性与故障恢复</text>
+<rect x="532" y="660" width="434" height="170" rx="16" fill="#edf3ff" stroke="none"/>
+<text x="550" y="698.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#225dc0">Offline</text>
+<text x="550" y="733.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#225dc0">单 Rank 实验</text>
+<text x="550" y="775.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">CPU 直调  ·  NPU collective_rpc</text>
+<text x="550" y="809.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#455f79">同步推理结束后切换，独占调用</text>
+<rect x="1002" y="660" width="434" height="170" rx="16" fill="#fff2e3" stroke="none"/>
+<text x="1020" y="698.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#a5550c">VLLMAdapter</text>
+<text x="1020" y="733.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="700" text-anchor="start" fill="#a5550c">模拟接口通过</text>
+<text x="1020" y="775.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#112941">AsyncLLM + 外部流量控制</text>
+<text x="1020" y="809.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#455f79">宿主负责排空请求和设备同步</text>
+<path d="M749 858 L749 891" stroke="#225dc0" stroke-width="2.5"/><polygon points="749,891 754.6475106580539,880.4120056966785 743.3524893419461,880.4120056966785" fill="#225dc0"/>
+<rect x="40" y="892" width="1420" height="277" rx="16" fill="#ffffff" stroke="#ccd9e7"/>
+<text x="64" y="934.84" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="26" font-weight="700" text-anchor="start" fill="#225dc0">03    常驻 Worker   ·   热更新运行时</text>
+<text x="841" y="932.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="start" fill="#455f79">vllm.py   /   probe.py   /   runtime.py</text>
+<rect x="64" y="963" width="404" height="103" rx="16" fill="#edf3ff" stroke="none"/>
+<text x="266" y="999.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#225dc0">WorkerExtension</text>
+<text x="266" y="1038.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="middle" fill="#112941">rsi_install  /  rsi_transition</text>
+<path d="M470 1015 L511 1015" stroke="#225dc0" stroke-width="2.5"/><polygon points="511,1015 500.41200569667853,1009.3524893419461 500.41200569667853,1020.6475106580539" fill="#225dc0"/>
+<rect x="514" y="963" width="420" height="103" rx="16" fill="#e4f5f0" stroke="none"/>
+<text x="724" y="999.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#007967">Slots   ·   可替换执行表</text>
+<text x="724" y="1038.12" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="18" font-weight="400" text-anchor="middle" fill="#112941">staged 候选   /   live 当前   /   previous 旧版</text>
+<rect x="976" y="963" width="460" height="103" rx="16" fill="#f0f3f7" stroke="none"/>
+<text x="1206" y="999.82" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#112941">宿主推理框架负责</text>
+<text x="1206" y="1038.8" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="20" font-weight="400" text-anchor="middle" fill="#455f79">模型权重、缓存、设备流与通信资源</text>
+<path d="M724 1067 L724 1090" stroke="#007967" stroke-width="2.5"/><polygon points="724,1090 729.6475106580539,1079.4120056966785 718.3524893419461,1079.4120056966785" fill="#007967"/>
+<rect x="64" y="1092" width="184" height="55" rx="10" fill="#112941" stroke="none"/>
+<text x="156.0" y="1126.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" text-anchor="middle" fill="#ffffff">模型前向</text>
+<path d="M250 1120 L282 1120" stroke="#007967" stroke-width="2.5"/><polygon points="282,1120 271.41200569667853,1114.352489341946 271.41200569667853,1125.647510658054" fill="#007967"/>
+<rect x="285" y="1092" width="247" height="55" rx="10" fill="#112941" stroke="none"/>
+<text x="408.5" y="1126.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" text-anchor="middle" fill="#ffffff">compute_logits</text>
+<path d="M534 1120 L566 1120" stroke="#007967" stroke-width="2.5"/><polygon points="566,1120 555.4120056966785,1114.352489341946 555.4120056966785,1125.647510658054" fill="#007967"/>
+<rect x="569" y="1092" width="310" height="55" rx="10" fill="#007967" stroke="none"/>
+<text x="724.0" y="1126.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" text-anchor="middle" fill="#ffffff">post_logits  插件</text>
+<path d="M881 1120 L913 1120" stroke="#007967" stroke-width="2.5"/><polygon points="913,1120 902.4120056966785,1114.352489341946 902.4120056966785,1125.647510658054" fill="#007967"/>
+<rect x="916" y="1092" width="200" height="55" rx="10" fill="#112941" stroke="none"/>
+<text x="1016.0" y="1126.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" text-anchor="middle" fill="#ffffff">采样 / argmax</text>
+<path d="M1118 1120 L1150 1120" stroke="#007967" stroke-width="2.5"/><polygon points="1150,1120 1139.4120056966785,1114.352489341946 1139.4120056966785,1125.647510658054" fill="#007967"/>
+<rect x="1153" y="1092" width="283" height="55" rx="10" fill="#112941" stroke="none"/>
+<text x="1294.5" y="1126.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="700" text-anchor="middle" fill="#ffffff">输出 Token</text>
+<rect x="40" y="1197" width="697" height="150" rx="16" fill="#e4f5f0" stroke="#c3e6dc"/>
+<rect x="761" y="1197" width="699" height="150" rx="16" fill="#fff2e3" stroke="#f0dbc2"/>
+<text x="64" y="1238.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#007967">CPU 已验证    /    真实 vLLM 扩展注入</text>
+<text x="64" y="1282.48" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#112941">Transformers 前向    ·    Token  11 → 42 → 11</text>
+<text x="64" y="1321.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#455f79">PID 127 与 723 个参数张量的地址摘要保持一致</text>
+<text x="786" y="1238.16" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="24" font-weight="700" text-anchor="start" fill="#a5550c">NPU 待验证    /    vLLM-Ascend 0.34.0rc1</text>
+<text x="786" y="1282.48" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="22" font-weight="400" text-anchor="start" fill="#112941">LLM.generate → NPU Worker → 插件 → 采样</text>
+<text x="786" y="1321.14" font-family="Microsoft YaHei, Noto Sans CJK SC, sans-serif" font-size="21" font-weight="400" text-anchor="start" fill="#455f79">单卡 Eager 脚本已实现，尚无 NPU 成功日志</text>
+</svg>
