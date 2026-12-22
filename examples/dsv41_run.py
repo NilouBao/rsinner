@@ -3,10 +3,12 @@ import asyncio
 import hashlib
 from importlib.metadata import version
 import json
+import os
 from pathlib import Path
 import time
 
 from rsinner import Loop, SafetyPolicy, Rejected, RecoveryRequired, identity
+from rsinner.validation import replay_ranks
 from examples.dsv41_worker import SLOT, BASE, GOOD, BAD, NONFINITE
 
 
@@ -14,11 +16,22 @@ def emit(event, **details):
     print("DS7", json.dumps(dict(event=event, ts=time.time(), **details), sort_keys=True), flush=True)
 
 
+def validation_settings(env):
+    concurrency = int(env.get("DS_REPLAY_CONCURRENCY", "1"))
+    workers = int(env.get("DS_HASH_WORKERS", "0"))
+    compare = env.get("DS_DEVICE_COMPARE", "0")
+    if concurrency not in (1, 2, 4, 8) or not 0 <= workers <= 8 or compare not in ("0", "1"):
+        raise ValueError("expected replay 1/2/4/8, hash workers 0..8, device compare 0/1")
+    return dict(concurrency=concurrency, hash_workers=workers, device_compare=compare == "1",
+                digest="rsinner-blocks-v1" if workers else "sha256", raw_proof=True)
+
+
 class Control:
     ranks = set(range(8))
 
-    def __init__(self, engine):
+    def __init__(self, engine, settings):
         self.engine = engine
+        self.settings = settings
         self.closed = False
         self.failure = None
         self.seq = 0
@@ -57,7 +70,13 @@ class Control:
         return await self.rpc("ds_transition", op, tx, base, candidate, fault)
 
     async def snapshot(self):
-        return {"ranks": await self.rpc("ds_resources")}
+        rows = await self.rpc("ds_resources")
+        # Durations are telemetry, never part of the immutable resource proof.
+        parts = [row.pop("timing_ms") for row in rows]
+        for name in ("sync", "parameters", "projection"):
+            key = "resource_" + name
+            self.times[key] = self.times.get(key, 0.) + max(p[name] for p in parts)
+        return {"ranks": rows}
 
     async def reset(self, changed):
         # No shared prefixes, no streams in flight. All requests finish before the next RPC.
@@ -85,26 +104,32 @@ class Control:
         before = await self.rpc("ds_trace", True)
         try:
             await self.engine.resume_generation()
-            ids = [await self.one(rank) for rank in sorted(self.ranks)]
-            await self.engine.pause_generation(mode="wait", clear_cache=False)
+            try:
+                ids = await replay_ranks(self.ranks, self.one, concurrency=self.settings["concurrency"])
+            finally:
+                await self.engine.pause_generation(mode="wait", clear_cache=False)
         except Exception as exc:
             raise ConnectionError("unknown replay state") from exc
         after = await self.rpc("ds_trace", False)
         result = []
         checks = []
         for a,b in zip(before, after):
-            if a["version"] != key or b["version"] != key or a["worker"] != b["worker"]:
+            if (a["version"] != key or b["version"] != key or a["worker"] != b["worker"]
+                    or a["pid"] != b["pid"]):
                 raise ConnectionError("version drift")
             trace = b["trace"]
             if len(trace) != b["calls"]-a["calls"] or not trace:
                 raise Rejected("missing real post-logit calls")
             if not all(e["finite"] for e in trace):
                 raise Rejected("non-finite host logits")
+            if b["graphs"] <= a["graphs"]:
+                raise Rejected("no full-graph replay")
             rank = b["rank"]
             # Exact same-invocation tensor equivalence plus exact end-to-end tokens across runs.
             matches = [e["ok"] for e in trace]
             result.append(dict(rank=rank, version=key, hits={SLOT: len(trace)},
                                outputs=dict(tokens=ids[rank], paired=matches,
+                                            raw=[e["raw"] for e in trace],
                                             layout=[[e["dtype"],e["shape"]] for e in trace])))
             checks.append(dict(rank=rank, worker=b["worker"], pid=b["pid"], tokens=ids[rank],
                                graph_replays=b["graphs"]-a["graphs"], trace=trace))
@@ -115,15 +140,21 @@ class Control:
 
 
 async def exercise(engine, cfg, name):
-    link = Control(engine)
-    path = Path(name+".sqlite")
-    if path.exists():
-        raise FileExistsError(path)
-    host = dict(model="DeepSeek-V4.1-Flash-1017", image="d85708de25c6", config=cfg,
+    settings = validation_settings(os.environ)
+    link = Control(engine, settings)
+    host = dict(model="DeepSeek-V4.1-Flash-1017", image="d85708de25c6", config=cfg, validation=settings,
                 package={n: version(n) for n in ("vllm","vllm-ascend","torch","torch-npu")},
                 sources={str(p): hashlib.sha256(p.read_bytes()).hexdigest()
                          for pat in ("rsinner/*.py","examples/dsv41*.py","lab2/config.py","/model/config.json")
                          for p in ([Path(pat)] if pat.startswith("/") else Path().glob(pat))})
+    await scenario(link, Path(name+".sqlite"), host)
+
+
+async def scenario(link, path, host):
+    if path.exists():
+        raise FileExistsError(path)
+    if host["validation"] != link.settings:
+        raise ValueError("unregistered validation settings")
     manifest = dict(host=host, slots={SLOT:dict(source=BASE,deps=[])})
     base = identity(manifest)
     init = await link.rpc("ds_install", manifest)
@@ -133,7 +164,7 @@ async def exercise(engine, cfg, name):
     for rank in sorted(link.ranks):
         await link.one(rank)
     emit("warm", requests=link.seq)
-    state = SafetyPolicy(suite=dict(prompts=link.prompts, greedy=4, paired="full-logits"),
+    state = SafetyPolicy(suite=dict(prompts=link.prompts, greedy=4, paired="full-logits", validation=link.settings),
                          snapshot=link.snapshot, invalidate=link.reset, replay=link.replay)
     loop = Loop(path, link, manifest, timeout=160, state=state)
     try:

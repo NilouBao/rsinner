@@ -1,5 +1,7 @@
 # DeepSeek-V4.1-Flash 八卡安全热更新
 
+本文数据对应提交 `f79dd1d` 中的原始串行探针。新版增加并发重放、分块摘要和设备比对选项，原始 logits 摘要也参与在线验收。新旧会话使用不同的验证契约，复跑方法及计时边界见[性能复测](performance.md)。
+
 2026-12-22 在 Ascend 950DT × 8 实测。RSInner 核心为 a0e21f2，使用 Loop、Slots 和 SafetyPolicy，未启用 diagnostic。为 vLLM V2 的 DP8 + EP 增加了一个[专用 Worker](../examples/dsv41_worker.py)和[独占控制器](../examples/dsv41_run.py)。结论限于这个接入点和请求集。
 
 ## 测了什么

@@ -19,7 +19,7 @@ def check_workers(rows, installed):
         require((w["worker"], w["pid"]) == (old["worker"], old["pid"]), "worker changed")
 
 
-def check_replay(record, phase, data, installed, reference, bad):
+def check_replay(record, phase, data, installed, reference, bad, *, raw_proof=False):
     require(record["key"] == data["version"], "replay version")
     checks = record["checks"]
     check_workers(checks, installed)
@@ -40,6 +40,8 @@ def check_replay(record, phase, data, installed, reference, bad):
         calls += len(trace)
         outputs[rank] = dict(tokens=w["tokens"], paired=[e["ok"] for e in trace],
                              layout=[[e["dtype"], e["shape"]] for e in trace])
+        if raw_proof:
+            outputs[rank]["raw"] = [e["raw"] for e in trace]
     verdict = data if phase == "reference" else data["verdict"]
     require(verdict["hits"] == hits and verdict.get("ok", True) is (not bad), "coverage or verdict")
     require(identity(outputs) == verdict.get("digest", verdict.get("output")), "replay proof mismatch")
@@ -117,7 +119,8 @@ def summarize(path):
                 if phase == "reference":
                     baseline = record["checks"]
                 bad = label in ("scale-x2", "non-finite") and d.get("kind") == "apply"
-                replays.append(check_replay(record, phase, d, installed, baseline, bad))
+                replays.append(check_replay(record, phase, d, installed, baseline, bad,
+                                            raw_proof=host.get("validation", {}).get("raw_proof", False)))
         require(bool(split) == (label == "partial-activation"), "missing split")
         if fail or decision == "rejected":
             blocked = next(items)
@@ -150,7 +153,14 @@ def summarize(path):
                         / sum(s["wall_ms"] for s in group))
     def timestamp(row):
         return datetime.fromtimestamp(row["ts"], timezone(timedelta(hours=8))).isoformat(timespec="seconds")
-    return dict(model=host["model"], package=host["package"], image=host["image"], config=host["config"],
+    if "validation" in host:
+        for kind, values in metrics.items():
+            group = [s for s in steps if s["label"].startswith(kind+"-")]
+            for name in ("sync", "parameters", "projection"):
+                key = "resource_" + name
+                values[key + "_ms"] = median(s["times"][key] for s in group)
+    return dict({k: host[k] for k in ("validation",) if k in host},
+                model=host["model"], package=host["package"], image=host["image"], config=host["config"],
                 ready_s=float(lines[1][6:]), start=timestamp(rows[2]), end=timestamp(rows[-1]),
                 steps=steps, metrics=metrics, events=result["events"], head=head, pending=result["pending"],
                 ranks=resources, sweeps=len(sweeps), requests=rows[-2]["total_requests"],

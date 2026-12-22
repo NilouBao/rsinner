@@ -8,6 +8,11 @@ from lab2.config import settings
 
 
 async def main():
+    from examples.dsv41_run import exercise, validation_settings
+    validation_settings(os.environ)
+    name = os.environ.get("DS_RUN", "test")
+    if Path(name + ".sqlite").exists():
+        raise FileExistsError(name + ".sqlite")
     start = time.perf_counter()
     from vllm.engine.arg_utils import AsyncEngineArgs
     from vllm.v1.engine.async_llm import AsyncLLM
@@ -17,8 +22,7 @@ async def main():
     engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**cfg))
     try:
         print("READY", time.perf_counter()-start, flush=True)
-        from examples.dsv41_run import exercise
-        await exercise(engine, cfg, os.environ.get("DS_RUN", "test"))
+        await exercise(engine, cfg, name)
     finally:
         engine.shutdown()
 

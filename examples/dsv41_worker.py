@@ -2,6 +2,8 @@
 from rsinner import Slots, identity
 from rsinner.bindings import weight_signature
 from rsinner.safety import tensor_digest
+from rsinner.validation import paired_digests, parallel_tensor_digest
+from time import perf_counter
 
 SLOT = "post_logits"
 BASE = "def build(d): return lambda x: x"
@@ -11,15 +13,13 @@ NONFINITE = "def build(d): return lambda x: x * float('nan')"
 ALLOWED = {BASE, GOOD, BAD, NONFINITE}
 
 
-def paired(fn, raw):
+def paired(fn, raw, *, device_compare=False):
     """Call the approved operation on private data. Never forward a wrong result."""
     import torch
     candidate = fn(raw.clone())
-    compatible = candidate.shape == raw.shape and candidate.dtype == raw.dtype and candidate.device == raw.device
-    source = tensor_digest(raw)
-    actual = tensor_digest(candidate)
+    source, actual, same = paired_digests(raw, candidate, device_compare=device_compare)
     finite = bool(torch.isfinite(raw).all().item())
-    valid = compatible and finite and source == actual
+    valid = same and finite
     event = dict(raw=source, output=actual, ok=int(valid), finite=int(finite),
                  shape=list(raw.shape), dtype=str(raw.dtype))
     return (candidate if valid else raw), event
@@ -35,13 +35,15 @@ class Extension:
                 or self.vllm_config.cache_config.enable_prefix_caching):
             raise RuntimeError("requires DP8, TP1, EP enabled, no prefix caching")
         self._ds = Slots(int(p.data_parallel_rank), manifest)
+        settings = manifest["host"]["validation"]
+        self._ds_hash_workers = settings["hash_workers"]
+        self._ds_device_compare = settings["device_compare"]
         self._ds_runner = self.model_runner
         state = self._ds_runner.model_state
         self._ds_original = state.compute_sample_logits
         self._ds_rows = []
         self._ds_hits = self._ds_graph = 0
         self._ds_trace = False
-        self._ds_injected = False
 
         def post(*args, **kw):
             raw = self._ds_original(*args, **kw)
@@ -52,7 +54,7 @@ class Extension:
             self._ds_hits += 1
             fn = self._ds.live[1][SLOT]
             if self._ds_trace:
-                result, event = paired(fn, raw)
+                result, event = paired(fn, raw, device_compare=self._ds_device_compare)
                 self._ds_rows.append(event)
                 return result
             return fn(raw.clone())
@@ -88,7 +90,9 @@ class Extension:
         return {k: row[k] for k in ("rank", "version", "worker", "pid", "pending")}
 
     def ds_resources(self):
+        begin = perf_counter()
         row = self.ds_sync()
+        synced = perf_counter()
         model = self._ds_runner.get_model()
         signature = weight_signature(model)
         if signature != self._ds_signature or not self._ds_heads:
@@ -99,9 +103,17 @@ class Extension:
                 versions[name] = value._version
             except RuntimeError:
                 continue  # inference tensors can lack a version counter
-        return dict(rank=row["rank"], worker=row["worker"], pid=row["pid"], **signature,
-                    counters=len(versions), versions=identity(versions),
-                    projection={k: tensor_digest(v) for k,v in self._ds_heads.items()})
+        # Resolve live parameters even if a Parameter wrapper has been replaced.
+        heads = {name: model.get_parameter(name) for name in self._ds_heads}
+        meta = dict(rank=row["rank"], worker=row["worker"], pid=row["pid"], **signature,
+                    counters=len(versions), versions=identity(versions))
+        checked = perf_counter()
+        meta["projection"] = {
+            k: parallel_tensor_digest(v, workers=self._ds_hash_workers)
+            if self._ds_hash_workers else tensor_digest(v) for k, v in heads.items()}
+        meta["timing_ms"] = dict(sync=(synced-begin)*1000, parameters=(checked-synced)*1000,
+                                 projection=(perf_counter()-checked)*1000)
+        return meta
 
     def ds_trace(self, enable):
         row = self.ds_sync()
