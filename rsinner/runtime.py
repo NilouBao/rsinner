@@ -4,6 +4,7 @@ import json
 import os
 import uuid
 from graphlib import TopologicalSorter
+from functools import lru_cache
 
 
 def encode(value):
@@ -36,12 +37,17 @@ def plan(old, new):
     return changed
 
 
+@lru_cache(maxsize=128)
+def compile_slot(name, source):
+    return compile(source, f"<slot:{name}>", "exec")
+
+
 def build(manifest, names, live):
     table = live.copy()
     for name in names:
         spec = manifest["slots"][name]
         ns = {"__name__": f"candidate_{name}"}
-        exec(compile(spec["source"], f"<slot:{name}>", "exec"), ns)
+        exec(compile_slot(name, spec["source"]), ns)
         fn = ns["build"]({key: table[key] for key in spec["deps"]})
         if not callable(fn):
             raise TypeError(name)

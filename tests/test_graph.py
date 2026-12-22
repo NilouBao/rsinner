@@ -2,12 +2,20 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE, merge_graphs, subset
+from rsinner.aclgraph import Bank, Experiment, MARK, NATIVE, merge_graphs, subset, make_room
 from rsinner import Slots, identity
 from rsinner.graph_audit import validate_events
 
 
 class TestGraph(unittest.TestCase):
+    def test_limit_pins_baseline_and_active(self):
+        banks = {v: Bank(SimpleNamespace(graphs={}, run_fullgraph=lambda d: d), object())
+                 for v in ("base", "active", "cold", "hot")}
+        cold = banks["cold"]
+        self.assertEqual(make_room(banks, "base", "active", 4), "cold")
+        self.assertEqual(list(banks), ["base", "active", "hot"])
+        self.assertNotIn("run_fullgraph", vars(cold.manager))
+
     def test_selective_merge_keeps_metadata_and_output_storage(self):
         from collections import namedtuple
         Desc = namedtuple("Desc", "num_tokens")

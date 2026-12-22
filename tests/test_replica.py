@@ -58,6 +58,16 @@ class TestReplica(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.loop.head, self.base)
             self.assertFalse(self.adapter.paused)
 
+    async def test_warm_does_not_activate(self):
+        target = await self.loop.prewarm(self.base, PATCH)
+        self.assertNotEqual(target, self.loop.head)
+        self.assertEqual(self.base, self.loop.head)
+        self.assertEqual(self.adapter.ops, ["inspect", "prepare", "materialize", "abort"])
+        self.assertEqual(self.loop.history()[-1]["phase"], "prewarmed")
+        self.assertFalse(self.adapter.paused)
+        self.assertFalse(self.loop.db.execute("SELECT tx FROM pending").fetchone())
+        self.assertEqual([w.call("forward", 5) for w in self.adapter.workers], [12, 12])
+
     async def test_partial_activation(self):
         self.adapter.mode = "partial"
         with self.assertRaisesRegex(RuntimeError, "injected"):

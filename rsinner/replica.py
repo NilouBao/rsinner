@@ -46,6 +46,18 @@ class GraphReplica:
     def snapshots(self):
         return self._collect("snapshot")
 
+    def precompile(self, patch):
+        """Cache immutable code objects only. Never run candidate factories here."""
+        from .runtime import compile_slot
+        if self.fenced or not set(patch) <= self.manifest["slots"].keys():
+            raise ValueError("invalid precompile request")
+        for key, source in patch.items():
+            compile_slot(key, source)
+        rows = self._rpc("compile", patch)
+        if len(rows) != len(self.ranks) or {r["rank"] for r in rows} != self.ranks:
+            raise ConnectionError("incomplete precompile")
+        return rows
+
     def state(self):
         rows = self.snapshots()
         if len({r["version"] for r in rows}) != 1 or len({r["pending"] for r in rows}) != 1:

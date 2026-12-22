@@ -110,10 +110,18 @@ class Loop:
         target, _ = self.preview(base, patch)
         return await self._change(base, target, "apply")
 
+    async def prewarm(self, base, patch):
+        """Build a resident candidate in a drained idle window. Never activate it."""
+        if not getattr(self.adapter, "split_prepare", False):
+            raise ValueError("adapter has no resident staging support")
+        target, _ = self.preview(base, patch)
+        return await self._change(base, target, "prewarm")
+
     async def restore(self, base, version):
         return await self._change(base, self.version(version), "restore")
 
     async def _rpc(self, op, tx, base, expected, candidate=None, *, replace=False):
+        start = time.perf_counter()
         rows = await asyncio.wait_for(self.adapter.broadcast(op, tx, base, candidate), self.timeout)
         if (self.adapter.ranks != self.ranks or len(rows) != len(self.ranks)
                 or {r.get("rank") for r in rows} != self.ranks
@@ -135,10 +143,10 @@ class Loop:
                or r.get("prepared") != prepared for r in rows):
             raise RuntimeError(f"{op}: inconsistent workers {rows}")
         if op == "prepare" and getattr(self.adapter, "split_prepare", False):
-            if len({r["strategy"] for r in rows}) != 1:
+            if len({(r["strategy"], tuple(r.get("resident", ()))) for r in rows}) != 1:
                 raise RuntimeError("rank graph inventories differ")
         with self.db:
-            self._event(tx, op, workers=rows)
+            self._event(tx, op, workers=rows, elapsed_ms=(time.perf_counter()-start)*1000)
 
     async def _change(self, base, target, kind):
         async with self.lock:
@@ -158,6 +166,7 @@ class Loop:
                 self._event(tx, kind, base=base, target=new, affected=changed)
             failure = None
             try:
+                gate_start = time.perf_counter()
                 await asyncio.wait_for(self.adapter.pause(), self.timeout)
                 await self._rpc("inspect", tx, base, base)
                 if self.state:
@@ -168,9 +177,10 @@ class Loop:
                     await self._rpc("prepare", tx, base, base, target)
                     if getattr(self.adapter, "split_prepare", False):
                         await self._rpc("materialize", tx, base, base, target)
-                    await self._rpc("activate", tx, base, new)
-                    if self.state:
-                        updated = await self._check_state(tx, new, kind, changed, saved)
+                    if kind != "prewarm":
+                        await self._rpc("activate", tx, base, new)
+                        if self.state:
+                            updated = await self._check_state(tx, new, kind, changed, saved)
                 except (TimeoutError, asyncio.TimeoutError, ConnectionError):
                     raise  # delivery unknown, never race a late activation
                 except Exception as exc:
@@ -180,7 +190,11 @@ class Loop:
                     await self._rpc("abort", tx, base, base)
                     if self.state:
                         await self._check_state(tx, base, "abort", changed, prior)
-                else:
+                if failure is None and kind == "prewarm":
+                    await self._rpc("abort", tx, base, base)
+                    if self.state:
+                        await self._check_state(tx, base, "prewarm", changed, prior)
+                elif failure is None:
                     with self.db:
                         if self.state:
                             self._save_state(new, updated)
@@ -189,7 +203,8 @@ class Loop:
                     await self._rpc("commit", tx, base, new)
                 await asyncio.wait_for(self.adapter.resume(), self.timeout)
                 with self.db:
-                    self._event(tx, "aborted" if failure else "committed")
+                    final = "aborted" if failure else "prewarmed" if kind == "prewarm" else "committed"
+                    self._event(tx, final, gate_ms=(time.perf_counter()-gate_start)*1000)
                     self.db.execute("DELETE FROM pending")
             except (Exception, asyncio.CancelledError) as exc:
                 with self.db:

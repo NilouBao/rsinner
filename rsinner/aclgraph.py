@@ -70,9 +70,24 @@ class Bank:
             return result
         manager.run_fullgraph = counted
 
+    def detach(self):
+        # Break the reference cycle introduced by the instance-bound replay counter.
+        del self.manager.run_fullgraph
+
+
+def make_room(banks, baseline, active, limit):
+    """Insertion order is LRU order. Pin baseline and active until commit."""
+    if limit < 3:
+        raise ValueError("at least three graph banks required")
+    if len(banks) < limit:
+        return None
+    victim = next(k for k in banks if k not in (baseline, active))
+    banks.pop(victim).detach()
+    return victim
+
 
 class Experiment:
-    def __init__(self, worker, sites, batch_size=1, *, split=False, granular=True):
+    def __init__(self, worker, sites, batch_size=1, *, split=False, granular=True, max_banks=5):
         import torch
         from vllm_ascend.compilation import acl_graph
 
@@ -87,6 +102,8 @@ class Experiment:
         self.split = split
         self.granular = split and granular
         self.capture_window = False
+        require(type(max_banks) is int and max_banks >= 3, "max_banks must be an integer >=3")
+        self.limit = max_banks
         self.rank = worker.rank
         require(pc.world_size == pc.tensor_parallel_size and pc.data_parallel_size == 1
                 and pc.pipeline_parallel_size == 1 and self.runner.speculator is None,
@@ -118,6 +135,7 @@ class Experiment:
                                       for s in sites for n in self.buckets}
         self.slots = Slots(self.rank, self.manifest)
         self.active = identity(self.manifest)
+        self.baseline = self.active
         self.banks = {self.active: Bank(manager, acl_graph.get_graph_params())}
         self.override = None
         self.failed = False
@@ -150,7 +168,8 @@ class Experiment:
         return forward
 
     def select(self, key):
-        bank = self.banks[key]
+        bank = self.banks.pop(key)
+        self.banks[key] = bank
         self.runner.cudagraph_manager = bank.manager
         self.backend._graph_params = bank.params
         self.active = key
@@ -162,7 +181,7 @@ class Experiment:
 
         if version in self.banks:
             return "reuse", []
-        require(len(self.banks) < 5, "resident graph limit reached")
+        self.evicted = make_room(self.banks, self.baseline, self.active, self.limit)
         original = self.active
         old = self.banks[original].manager
         sizes = sorted({int(k.rsplit("@", 1)[1]) for k in changed}) if self.granular else self.buckets
@@ -221,10 +240,14 @@ class Experiment:
             row = self.slots.rpc(op, tx, base, candidate)
         if op == "prepare" and self.split:
             row["strategy"] = "reuse" if identity(candidate) in self.banks else "recapture"
+            row["resident"] = list(self.banks)
         elif op in ("prepare", "materialize"):
             m, table = self.slots.staged
             changed = [s for s in table if table[s] is not self.slots.live[1][s]]
+            self.evicted = None
             row["action"], row["recaptured"] = self.stage(identity(m), table, changed)
+            row["evicted"] = self.evicted
+            row["resident"] = list(self.banks)
         if op in ("activate", "abort"):
             self.select(row["version"])
         torch.npu.synchronize()
@@ -273,6 +296,13 @@ class GraphExtension:
             state = self._rsi_graph
             if op == "snapshot":
                 return state.inspect()
+            if op == "compile":
+                from .runtime import compile_slot
+                patches, = args
+                for name, source in patches.items():
+                    require(name in state.manifest["slots"], "unknown slot")
+                    compile_slot(name, source)
+                return {"rank": self.rank, "cache": compile_slot.cache_info()._asdict()}
             if op == "sync":
                 return {"rank": self.rank, "active": state.active, "ok": not state.failed}
             if op == "group":
