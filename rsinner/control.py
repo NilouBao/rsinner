@@ -21,6 +21,36 @@ class RecoveryRequired(RuntimeError):
     pass
 
 
+def _dp_evidence(topology, verdict):
+    """A positive verdict needs at least one complete local stage per DP."""
+    samples = verdict.get("samples")
+    if ("participants" not in verdict or verdict.get("errors")
+            or not isinstance(samples, list) or len(samples) != topology.dp):
+        return False
+    for dp, sample in enumerate(samples):
+        if (not isinstance(sample, dict) or type(sample.get("dp")) is not int
+                or sample["dp"] != dp or not isinstance(sample.get("result"), dict)
+                or sample["result"].get("ok") is not True
+                or not isinstance(sample.get("hits"), dict)):
+            return False
+        local = {i for i in topology.ranks if topology.coords(i)[0] == dp}
+        stages = [{i for i in local if topology.coords(i)[1] == stage}
+                  for stage in range(topology.pp)]
+        witnessed = False
+        for name, ranks in sample["hits"].items():
+            if (not name or not isinstance(ranks, list) or not ranks
+                    or any(type(i) is not int or i not in topology.ranks for i in ranks)
+                    or len(set(ranks)) != len(ranks)):
+                return False
+            if set(ranks) == local or set(ranks) in stages:
+                witnessed = True
+            elif not topology.ep:
+                return False
+        if not witnessed:
+            return False
+    return True
+
+
 class Loop:
     def __init__(self, path, adapter: Adapter, initial, timeout=60, *, state=None):
         self.adapter, self.timeout = adapter, timeout
@@ -88,10 +118,7 @@ class Loop:
         with self.db:
             self._event(tx, "canary", version=version, kind=kind, verdict=verdict)
         if self.topology and self.topology.dp > 1 and verdict["ok"]:
-            samples = verdict.get("samples", [])
-            if ("participants" not in verdict
-                    or [s["dp"] for s in samples] != list(range(self.topology.dp))
-                    or any(s["result"].get("ok") is not True or not s["hits"] for s in samples)):
+            if not _dp_evidence(self.topology, verdict):
                 raise RuntimeError("DP verification requires per-replica execution evidence")
         if self.topology and "participants" in verdict:
             roster = self.workers if replacement is None else replacement

@@ -84,11 +84,11 @@ async def main():
     reference={}
 
     async def observe():
-        return await adapter.call("r2_inspect")
+        return await adapter.call("r2_counts")
 
     async def resources():
         return {"ranks":[{k:r[k] for k in ("rank","pid","worker","ptr","nparam")}
-                         for r in await observe()]}
+                         for r in await adapter.call("r2_inspect")]}
 
     async def stable(saved):
         return await resources()==saved

@@ -108,6 +108,10 @@ class WorkerExtension:
     def rsi_method_snapshot(self):
         return dict(self._rsi_binding.snapshot(), **weight_signature(self.model_runner.get_model()))
 
+    def rsi_method_counts(self):
+        binding = self._rsi_binding
+        return dict(binding.rpc("inspect", None, None), counts=dict(binding.calls))
+
 
 class VLLMAdapter:
     def __init__(self, engine, ranks=None, gate=None):
@@ -133,6 +137,10 @@ class VLLMAdapter:
     async def method_counters(self):
         rows = await collect_all(self.engine, self.topology, "rsi_method_snapshot")
         return [dict(row, counts=row["calls"]) for row in rows]
+
+    async def replay_counts(self):
+        """Between probes only. Keep full method_counters() at resource checkpoints."""
+        return await collect_all(self.engine, self.topology, "rsi_method_counts")
 
     async def pause(self):
         await self.gate.close_and_drain()

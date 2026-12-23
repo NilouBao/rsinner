@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 from demo import INITIAL, PATCH
 from rsinner import Loop, RecoveryRequired, Slots, Topology, identity
-from rsinner.parallel import Replay
+from rsinner.parallel import BatchedReplay, Replay
 from rsinner.vllm import VLLMAdapter, collect_all
 from rsinner.replica import GraphReplica
 
@@ -128,6 +128,83 @@ class World:
 class Transactions(unittest.IsolatedAsyncioTestCase):
     def world(self):
         return World(Topology(tp=2, dp=2, ep=True))
+
+    async def test_no_empty_or_partial_evidence(self):
+        for hits in [{"local": []}, {"local": [0]}, {"local": [0, 0]},
+                     {"local": [False, 1]}, {"local": [2, 3]}]:
+            w = self.world()
+            loop = w.open()
+            self.addCleanup(loop.db.close)
+            verify = loop.state.verify
+            async def missing(version, kind):
+                result = await verify(version, kind)
+                if kind == "apply":
+                    result["samples"][0]["hits"] = hits
+                return result
+            loop.state.verify = missing
+            base = loop.head
+            with self.assertRaisesRegex(RuntimeError, "per-replica"):
+                await loop.apply(base, PATCH)
+            self.assertEqual(loop.head, base)
+            self.assertEqual(loop.history()[-1]["phase"], "aborted")
+            self.assertFalse(w.paused)
+
+    async def test_batched_replay(self):
+        for fault in [None, "nohit", "extra", "bad", "stale", "duplicate", "worker",
+                      "version", "dropped", "timeout"]:
+            w = World(Topology(dp=3))
+            widths = []
+            def batch(ranks, version, kind, ticket):
+                widths.append(len(ranks))
+                rows = []
+                for rank in ranks:
+                    if fault != "nohit" or rank:
+                        w.counts[rank]["local"] += 1
+                    row = w.observe()[rank]
+                    rows.append(dict(row, probe_id=ticket, result={"ok": fault != "bad" or rank != 1}))
+                if fault == "extra" and len(ranks) == 2:
+                    w.counts[2]["local"] += 1
+                if fault in ("worker", "version", "stale"):
+                    rows[0]["probe_id" if fault == "stale" else fault] = "wrong"
+                if fault == "duplicate":
+                    rows[0] = rows[1]
+                if fault == "dropped":
+                    rows.pop()
+                if fault == "timeout":
+                    raise TimeoutError()
+                return rows[::-1]
+            replay = BatchedReplay(w.topology, w.observe, batch, sites=["local"], width=2)
+            if fault in (None, "nohit", "extra", "bad"):
+                result = await replay(identity(w.manifest), "apply")
+                self.assertEqual(result["ok"], fault is None)
+                self.assertEqual(widths, [2, 1])
+                self.assertEqual([s["dp"] for s in result["samples"]], [0, 1, 2])
+            else:
+                with self.assertRaises(ConnectionError):
+                    await replay(identity(w.manifest), "apply")
+
+    async def test_batched_restrictions(self):
+        for layout in [Topology(dp=2, ep=True), Topology(tp=2), Topology(pp=2),
+                       Topology(dp=2, sp=True), Topology(pcp=2)]:
+            with self.assertRaises(ValueError):
+                BatchedReplay(layout, None, None, sites=["local"], width=1)
+        for width in [0, -1, 3, 1.0, True]:
+            with self.assertRaises(ValueError):
+                BatchedReplay(Topology(dp=2), None, None, sites=["local"], width=width)
+
+    async def test_unconfirmed_batch_fences_instead_of_racing_abort(self):
+        w = World(Topology(dp=2))
+        replay = BatchedReplay(w.topology, w.observe, lambda *_: [], sites=["local"], width=2)
+        policy = replay.policy(snapshot=lambda: {}, install=lambda x: True, invalidate=lambda x: True)
+        loop = Loop(":memory:", w, w.manifest, state=policy)
+        self.addCleanup(loop.db.close)
+        with self.assertRaises(RecoveryRequired):
+            await loop.apply(loop.head, PATCH)
+        self.assertTrue(w.paused)
+        events = [row["phase"] for row in loop.history()]
+        self.assertEqual(events[-1], "recovery_required")
+        self.assertNotIn("decide_commit", events)
+        self.assertNotIn("abort", events)
 
     async def test_no_opt_out(self):
         w = self.world()

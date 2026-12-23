@@ -189,6 +189,12 @@ class Extension:
     def r2_transition(self,*args):
         return self._r2.rpc(*args)
 
+    def r2_counts(self):
+        import torch
+        torch.npu.synchronize()
+        return dict(self._r2.rpc("inspect", None, None),
+                    counts={"sample":self._ctx2.hits, "fast":self._ctx2.fast})
+
     def r2_inspect(self, profile=False, shadow=False):
         import torch
         torch.npu.synchronize()

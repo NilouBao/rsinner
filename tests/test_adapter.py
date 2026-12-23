@@ -8,6 +8,20 @@ from rsinner.bindings import NATIVE
 
 
 class TestAdapter(unittest.IsolatedAsyncioTestCase):
+    def test_lab_counts_sync_without_parameter_scan(self):
+        from lab2.plugin import Extension
+        from rsinner import Slots
+        calls = []
+        worker = Extension()
+        worker._ctx2 = SimpleNamespace(hits=9, fast=2)
+        worker._r2 = Slots(0, INITIAL)
+        stub = SimpleNamespace(npu=SimpleNamespace(synchronize=lambda: calls.append("sync")))
+        with patch.dict("sys.modules", torch=stub):
+            row = worker.r2_counts()
+        self.assertEqual(calls, ["sync"])
+        self.assertEqual(row["counts"], {"sample": 9, "fast": 2})
+        self.assertEqual(row["worker"], worker._r2.worker)
+
     def setUp(self):
         layout = Topology()
         self.pc = SimpleNamespace(tensor_parallel_size=1, data_parallel_size=1,
@@ -58,6 +72,11 @@ class TestAdapter(unittest.IsolatedAsyncioTestCase):
         await loop.restore(loop.head, base)
         self.assertEqual(layer.forward(3), 6)
         self.assertEqual(worker.rsi_method_snapshot()["calls"]["attention"], 3)
+        with patch.object(model, "named_parameters", side_effect=AssertionError):
+            self.assertEqual(worker.rsi_method_counts()["counts"]["attention"], 3)
+            layer.forward = lambda x: x
+            with self.assertRaisesRegex(RuntimeError, "lost binding"):
+                worker.rsi_method_counts()
 
     async def test_contract(self):
         events = []

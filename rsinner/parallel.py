@@ -1,4 +1,6 @@
 """Execution evidence for an exclusive, drained world. No tensor dependencies."""
+from uuid import uuid4
+
 from .state import StatePolicy, call
 
 
@@ -78,4 +80,60 @@ class Replay:
                 errors.append(f"missing {name} on ranks {sorted(owners - routed[name])}")
         participants = [[r, *prior[r][:2]] for r in sorted(prior)]
         return dict(ok=not errors, layout=self.topology.digest, participants=participants,
+                    errors=errors, samples=samples)
+
+
+class BatchedReplay(Replay):
+    """Concurrent forwards on independent replicas with worker-tagged replies.
+
+    probe_batch(ranks, version, kind, probe_id) must complete every forward
+    before returning. Each result is bound to the worker that ran it.
+    """
+    def __init__(self, topology, observe, probe_batch, *, sites, width):
+        if topology.size != topology.dp or topology.ep or topology.sp:
+            raise ValueError("batched probes require independent DP replicas")
+        if type(width) is not int or not 1 <= width <= topology.dp:
+            raise ValueError("invalid replay width")
+        super().__init__(topology, observe, probe_batch, local={k: None for k in sites})
+        self.width = width
+
+    async def __call__(self, version, kind):
+        prior = await self.read(version)
+        errors, samples = [], []
+        for start in range(0, self.topology.dp, self.width):
+            ranks = tuple(range(start, min(start + self.width, self.topology.dp)))
+            probe_id = uuid4().hex
+            try:
+                rows = await call(self.probe, ranks, version, kind, probe_id)
+            except Exception as exc:
+                raise ConnectionError("batch completion unknown") from exc
+            if not isinstance(rows, (list, tuple)) or len(rows) != len(ranks):
+                raise ConnectionError("incomplete replay batch")
+            results = {}
+            for row in rows:
+                rank = row.get("rank") if isinstance(row, dict) else None
+                if (type(rank) is not int or rank not in ranks or rank in results
+                        or row.get("probe_id") != probe_id or row.get("version") != version
+                        or (row.get("pid"), row.get("worker")) != prior[rank][:2]):
+                    raise ConnectionError("stale, duplicate or misrouted replay result")
+                results[rank] = row.get("result")
+            current = await self.read(version)
+            for rank in sorted(prior):
+                if current[rank][:2] != prior[rank][:2]:
+                    raise ConnectionError("worker changed during replay")
+                hits = {}
+                for site in self.local:
+                    delta = current[rank][2][site] - prior[rank][2][site]
+                    if delta > 0:
+                        hits[site] = [rank]
+                    if (rank in ranks and delta <= 0) or (rank not in ranks and delta != 0):
+                        errors.append(f"unexpected {site} delta {delta} on rank {rank}")
+                if rank in ranks:
+                    result = results[rank]
+                    if not isinstance(result, dict) or result.get("ok") is not True:
+                        errors.append(f"DP {rank} output rejected")
+                    samples.append(dict(dp=rank, probe_id=probe_id, result=result, hits=hits))
+            prior = current
+        return dict(ok=not errors, layout=self.topology.digest, width=self.width,
+                    participants=[[r, *prior[r][:2]] for r in sorted(prior)],
                     errors=errors, samples=samples)

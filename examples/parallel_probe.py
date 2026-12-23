@@ -19,7 +19,7 @@ from vllm.distributed import parallel_state as ps
 
 from rsinner import Loop, RecoveryRequired, Topology
 from rsinner.bindings import NATIVE
-from rsinner.parallel import Replay
+from rsinner.parallel import BatchedReplay, Replay
 from rsinner.vllm import VLLMAdapter, WorkerExtension
 
 CASES = [
@@ -165,7 +165,7 @@ def worker(rank, pipe, url, cases, model):
                 if action == "next":
                     break
                 if action == "forward":
-                    if args[0] != rank:
+                    if rank not in args[0]:
                         pipe.send(None)
                         continue
                     with torch.inference_mode():
@@ -173,10 +173,15 @@ def worker(rank, pipe, url, cases, model):
                         logits = model(input_ids=tokens, use_cache=False).logits
                         if baseline is None:
                             baseline = logits.clone()
-                        value = dict(rank=rank, ok=bool(torch.isfinite(logits).all())
-                                     and torch.equal(logits, baseline),
+                        finite = bool(torch.isfinite(logits).all())
+                        value = dict(rank=rank, finite=finite,
+                                     ok=finite and torch.equal(logits, baseline),
                                      argmax=int(logits[0, -1].argmax()),
-                                     delta=float((logits-baseline).abs().max()))
+                                     delta=float((logits-baseline).abs().max()) if finite else None)
+                        if len(args) == 2:
+                            receipt = w.rsi_method_counts()
+                            value = dict(rank=rank, worker=receipt["worker"], pid=receipt["pid"],
+                                         version=receipt["version"], probe_id=args[1], result=value)
                 elif action == "observe":
                     value = dict(w._rsi_slots.rpc("inspect", None, None), counts=w.counts)
                 elif action == "run":
@@ -295,7 +300,7 @@ async def trial(name, t, pipes):
         p.send(("next",))
 
 
-async def model_trial(pipes, model):
+async def model_trial(pipes, model, width=0):
     """Compare every logit with the native forward on each independent replica."""
     layout = Topology(dp=8)
     engine = Engine(pipes, layout)
@@ -307,7 +312,7 @@ async def model_trial(pipes, model):
                    slots={s:dict(source=NATIVE, deps=[]) for s in sites})
 
     def forward(dp):
-        rows = [r for r in engine.call("forward", dp) if r is not None]
+        rows = [r for r in engine.call("forward", (dp,)) if r is not None]
         assert len(rows) == 1 and rows[0]["rank"] == dp
         return rows[0]
 
@@ -325,7 +330,14 @@ async def model_trial(pipes, model):
         assert engine.closed
         return forward(dp)
 
-    replay = Replay(layout, adapter.method_counters, probe, local={k:None for k in sites})
+    def batch(ranks, version, kind, probe_id):
+        assert engine.closed and engine.paused
+        return [r for r in engine.call("forward", ranks, probe_id) if r is not None]
+
+    if width:
+        replay = BatchedReplay(layout, adapter.replay_counts, batch, sites=sites, width=width)
+    else:
+        replay = Replay(layout, adapter.replay_counts, probe, local={k:None for k in sites})
     policy = replay.policy(snapshot=resources, install=stable, invalidate=lambda _:engine.closed)
     loop = Loop(":memory:", adapter, manifest, state=policy)
     base = loop.head
@@ -349,8 +361,18 @@ async def model_trial(pipes, model):
     assert [r["ok"] for r in checks] == [True]*6+[False,True]
     changed = [s["result"] for s in checks[-2]["samples"]]
     assert all(not v["ok"] and v["argmax"]==ref["argmax"] for v,ref in zip(changed,native))
+    try:
+        await loop.apply(base, {"lm_head":"def build(d): return lambda old, record, *a, **kw: old(*a, **kw)*float('nan')"})
+    except RuntimeError as err:
+        assert "canary rejected" in str(err)
+    else:
+        raise AssertionError("nonfinite logits accepted")
+    checks = [r["verdict"] for r in loop.history() if r["phase"]=="canary"]
+    assert [r["ok"] for r in checks[-2:]] == [False, True]
+    assert all(not s["result"]["finite"] for s in checks[-2]["samples"])
+    assert all(s["result"]["delta"] == 0 for s in checks[-1]["samples"])
     assert loop.head==base and not engine.closed and len({p for p, _ in loop.workers.values()})==8
-    print("MODEL", json.dumps(dict(sites=sites, native=native, changed=changed,
+    print("MODEL", json.dumps(dict(sites=sites, width=width, native=native, changed=changed,
           canaries=checks, restored=loop.head==base)), flush=True)
     loop.db.close()
     for p in pipes:
@@ -363,7 +385,11 @@ def main():
     torch.set_num_threads(1)
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", help="Local tiny Qwen3Moe checkpoint for DP8 method testing")
+    parser.add_argument("--replay-width", type=int, choices=range(1, 9), default=None,
+                        help="Batch independent DP model probes (default: serial Replay)")
     args = parser.parse_args()
+    if args.replay_width and not args.model:
+        parser.error("--replay-width requires --model")
     cases = CASES
     model = None
     if args.model:
@@ -383,7 +409,7 @@ def main():
                 children.append(p)
                 pipes.append(here)
             if model is not None:
-                asyncio.run(model_trial(pipes, model))
+                asyncio.run(model_trial(pipes, model, args.replay_width or 0))
             else:
                 for name, t in cases:
                     asyncio.run(trial(name, t, pipes))
