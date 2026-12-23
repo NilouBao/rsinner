@@ -26,7 +26,18 @@ class Loop:
         self.adapter, self.timeout = adapter, timeout
         self.state = state
         self.ranks = frozenset(adapter.ranks)
-        self.workers = None
+        self.topology = getattr(adapter, "topology", None)
+        spec = initial["host"].get("topology")
+        if self.topology is not None:
+            if self.topology.ranks != self.ranks or self.topology.spec() != spec:
+                raise ValueError("adapter ranks or manifest disagree with host topology")
+            if self.topology.size > 1 and state is None:
+                raise ValueError("distributed updates require a host verification policy")
+        elif spec is not None:
+            raise ValueError("topology-aware version requires a matching adapter")
+        self.workers = getattr(adapter, "installed_workers", None)
+        if self.workers is not None:
+            self.workers = dict(self.workers)
         self.lock = asyncio.Lock()
         order(initial)
         if not adapter.ranks:
@@ -38,10 +49,21 @@ class Loop:
             CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY, ts, tx, phase, detail);
             CREATE TABLE IF NOT EXISTS pending(singleton PRIMARY KEY, tx);
             CREATE TABLE IF NOT EXISTS host_state(version PRIMARY KEY, body);
+            CREATE TABLE IF NOT EXISTS roster(rank INTEGER PRIMARY KEY, pid, worker);
         """)
+        if self.db.execute("SELECT 1 FROM head").fetchone():
+            saved = self.version(self.head)["host"].get("topology")
+            if saved != spec:
+                self.db.close()
+                raise ValueError("database belongs to another topology")
+            if self.topology:
+                self.workers = {i: (pid, w) for i, pid, w in self.db.execute(
+                    "SELECT rank,pid,worker FROM roster")} or self.workers
         with self.db:
             self._store(initial)
             self.db.execute("INSERT OR IGNORE INTO head VALUES(1,?)", (identity(initial),))
+            if self.topology and self.workers and not self.db.execute("SELECT 1 FROM roster").fetchone():
+                self._save_roster(self.workers)
 
     def _store(self, m):
         self.db.execute("INSERT OR IGNORE INTO versions VALUES(?,?)", (identity(m), encode(m)))
@@ -57,7 +79,7 @@ class Loop:
             raise ValueError("no verified state checkpoint for version")
         return json.loads(row[0])
 
-    async def _check_state(self, tx, version, kind, changed, expected=None):
+    async def _check_state(self, tx, version, kind, changed, expected=None, *, replacement=None):
         if expected is not None:
             await asyncio.wait_for(self.state.restore(expected, changed), self.timeout)
         else:
@@ -65,6 +87,17 @@ class Loop:
         verdict = await asyncio.wait_for(self.state.check(version, kind, changed), self.timeout)
         with self.db:
             self._event(tx, "canary", version=version, kind=kind, verdict=verdict)
+        if self.topology and self.topology.dp > 1 and verdict["ok"]:
+            samples = verdict.get("samples", [])
+            if ("participants" not in verdict
+                    or [s["dp"] for s in samples] != list(range(self.topology.dp))
+                    or any(s["result"].get("ok") is not True or not s["hits"] for s in samples)):
+                raise RuntimeError("DP verification requires per-replica execution evidence")
+        if self.topology and "participants" in verdict:
+            roster = self.workers if replacement is None else replacement
+            if (verdict.get("layout") != self.topology.digest or
+                    verdict["participants"] != [[r, *roster[r]] for r in sorted(roster)]):
+                raise ConnectionError("verification ran on a different worker set")
         if not verdict["ok"]:
             raise RuntimeError(f"{kind} canary rejected")
         settings = await asyncio.wait_for(self.state.read(), self.timeout)
@@ -123,7 +156,12 @@ class Loop:
     async def _rpc(self, op, tx, base, expected, candidate=None, *, replace=False):
         start = time.perf_counter()
         rows = await asyncio.wait_for(self.adapter.broadcast(op, tx, base, candidate), self.timeout)
+        if self.topology:
+            if getattr(self.adapter, "topology", None) != self.topology:
+                raise ConnectionError("adapter topology changed")
+            self.topology.verify(rows)
         if (self.adapter.ranks != self.ranks or len(rows) != len(self.ranks)
+                or any(type(r.get("rank")) is not int for r in rows)
                 or {r.get("rank") for r in rows} != self.ranks
                 or any(r.get("tx") != tx or r.get("op") != op for r in rows)):
             raise ConnectionError(f"{op}: incomplete or stale collective")
@@ -132,7 +170,8 @@ class Loop:
                 or len(set(workers.values())) != len(workers)
                 or (not replace and self.workers is not None and workers != self.workers)):
             raise ConnectionError(f"{op}: worker identity changed")
-        self.workers = workers
+        if self.topology and replace and self.workers and set(workers.values()) & set(self.workers.values()):
+            raise ConnectionError("restart requires replacement of the entire world")
         pending = tx if op in ("prepare", "materialize", "activate") else None
         prepared = identity(candidate) if op in ("prepare", "materialize") else expected if pending else None
         if any(r.get("error") for r in rows):
@@ -146,8 +185,17 @@ class Loop:
             if len({(r["strategy"], tuple(r.get("resident", ()))) for r in rows}) != 1:
                 raise RuntimeError("rank graph inventories differ")
         with self.db:
+            if self.topology and self.workers is None and not replace:
+                self._save_roster(workers)
             self._event(tx, op, workers=rows, elapsed_ms=(time.perf_counter()-start)*1000)
+        if not replace:
+            self.workers = workers
         return rows
+
+    def _save_roster(self, workers):
+        self.db.execute("DELETE FROM roster")
+        self.db.executemany("INSERT INTO roster VALUES(?,?,?)",
+                            [(rank, *pair) for rank, pair in workers.items()])
 
     async def _change(self, base, target, kind):
         async with self.lock:
@@ -226,12 +274,17 @@ class Loop:
             row = self.db.execute("SELECT tx FROM pending").fetchone()
             if not row:
                 raise ValueError("no pending transaction")
-            await self._rpc("inspect", row[0], self.head, self.head, replace=True)
+            rows = await self._rpc("inspect", row[0], self.head, self.head, replace=True)
             if self.db.execute("SELECT 1 FROM host_state LIMIT 1").fetchone():
                 if self.state is None:
                     raise RecoveryRequired("restart requires host state verification")
+                replacement = {r["rank"]: (r["pid"], r["worker"]) for r in rows}
                 await self._check_state(row[0], self.head, "restart",
-                                        list(self.version(self.head)["slots"]), self._load_state(self.head))
+                                        list(self.version(self.head)["slots"]), self._load_state(self.head),
+                                        replacement=replacement)
             with self.db:
+                self.workers = {r["rank"]: (r["pid"], r["worker"]) for r in rows}
+                if self.topology:
+                    self._save_roster(self.workers)
                 self._event(row[0], "restart_confirmed", version=self.head)
                 self.db.execute("DELETE FROM pending WHERE tx=?", row)

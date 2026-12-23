@@ -3,6 +3,7 @@ import asyncio
 import time
 from importlib.metadata import version
 from rsinner.probe import experiment
+from rsinner.topology import engine_topology
 
 
 def main():
@@ -18,7 +19,8 @@ def main():
     def rpc(method, args):
         return llm.collective_rpc(method, args=args, timeout=60)
     asyncio.run(experiment(rpc, generate, dict(device="npu", engine=version("vllm"),
-        ascend=version("vllm-ascend"), model="Qwen3.5-4B"), f"npu-{time.time_ns()}.sqlite"))
+        ascend=version("vllm-ascend"), model="Qwen3.5-4B"), f"npu-{time.time_ns()}.sqlite",
+        topology=engine_topology(llm)))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@ import os
 import time
 from .vllm import WorkerExtension
 from .control import Loop
+from .topology import Topology
 
 BASE = "def build(deps): return lambda logits: logits"
 FORCE = """def build(deps):
@@ -49,8 +50,9 @@ class Offline:
     """Exclusive single caller. generate() must finish before the next RPC."""
     ranks = {0}
 
-    def __init__(self, rpc):
+    def __init__(self, rpc, topology):
         self.rpc = rpc
+        self.topology = topology
 
     async def pause(self):
         self.rpc("rsi_sync", ())
@@ -62,9 +64,11 @@ class Offline:
         return self.rpc("rsi_transition", args)
 
 
-async def experiment(rpc, generate, host, path):
-    initial = {"host": host, "slots": {"post_logits": {"deps": [], "source": BASE}}}
-    loop = Loop(path, Offline(rpc), initial)
+async def experiment(rpc, generate, host, path, *, topology=Topology()):
+    if topology.size != 1:
+        raise ValueError("single rank diagnostic only")
+    initial = topology.bind({"host": host, "slots": {"post_logits": {"deps": [], "source": BASE}}})
+    loop = Loop(path, Offline(rpc, topology), initial)
     base = loop.head
     before, = rpc("rsi_bind", (initial,))
     results = []

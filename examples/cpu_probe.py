@@ -2,10 +2,12 @@
 import asyncio
 import time
 from types import SimpleNamespace
+from unittest.mock import patch
 import torch
 from transformers import Qwen3_5ForConditionalGeneration
 from vllm.v1.worker.worker_base import WorkerWrapperBase
 from rsinner.probe import experiment
+from rsinner import Topology
 
 
 class Host:
@@ -40,7 +42,10 @@ if __name__ == "__main__":
     cfg = SimpleNamespace(
         enable_trace_function_call_for_thread=lambda: None,
         parallel_config=SimpleNamespace(worker_cls="__main__.CPUWorker",
-            worker_extension_cls="rsinner.probe.ProbeExtension"),
+            worker_extension_cls="rsinner.probe.ProbeExtension", tensor_parallel_size=1,
+            pipeline_parallel_size=1, data_parallel_size=1, prefill_context_parallel_size=1,
+            decode_context_parallel_size=1, enable_expert_parallel=False, world_size=1,
+            world_size_across_dp=1),
         model_config=SimpleNamespace(enforce_eager=True, supports_multimodal_inputs=False),
         compilation_config=SimpleNamespace())
     wrapper.init_worker([dict(vllm_config=cfg)])
@@ -50,6 +55,8 @@ if __name__ == "__main__":
         "/model", dtype=torch.bfloat16, local_files_only=True, attn_implementation="eager").eval()
     def rpc(method, args):
         return [getattr(worker, method)(*args)]
-    asyncio.run(experiment(rpc, worker.generate,
-        dict(device="cpu", engine="transformers+vllm-wrapper", model="Qwen3.5-4B"),
-        f"cpu-{time.time_ns()}.sqlite"))
+    layout = Topology()
+    with patch.object(Topology, "attest", return_value=layout.proof(0, layout.members(0))):
+        asyncio.run(experiment(rpc, worker.generate,
+            dict(device="cpu", engine="transformers+vllm-wrapper", model="Qwen3.5-4B"),
+            f"cpu-{time.time_ns()}.sqlite"))

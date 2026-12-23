@@ -9,13 +9,14 @@ import unittest
 from unittest.mock import patch
 
 from examples import replica_probe
-from rsinner import Loop, Slots, identity
+from rsinner import Loop, Slots, Topology, identity
 from rsinner.aclgraph import Bank, Experiment, GraphExtension, NATIVE, MARK, make_room
 from rsinner.replica import GraphReplica
 from rsinner.replica_audit import audit
 
 
 Desc = namedtuple("Desc", "num_tokens")
+LAYOUT = Topology(tp=2)
 
 
 class FixtureLayer:
@@ -32,11 +33,11 @@ class MockState(Experiment):
         self.runner = SimpleNamespace()
         host = dict(tp=2, sites={"attention": dict(path="layers.0.self_attn", method="forward"),
                                  "ffn": dict(path="layers.0.mlp", method="forward")}, mode="FULL_DECODE_ONLY",
-                    bucket=2, granular=granular)
+                    bucket=2, granular=granular, topology=LAYOUT.spec(), ep=False)
         self.manifest = dict(host=host, slots={f"{s}@{n}": dict(source=NATIVE, deps=[])
                                               for s in host["sites"] for n in [1, 2]})
         self.baseline = identity(self.manifest)
-        self.slots = Slots(rank, self.manifest)
+        self.slots = Slots(rank, self.manifest, attest=lambda: LAYOUT.proof(rank, LAYOUT.members(rank)))
         self.banks = {self.baseline: self.bank({Desc(n): object() for n in (1, 2)})}
         self.select(self.baseline)
         self.marks = {"attention": 0, "ffn": 0}
@@ -78,11 +79,17 @@ class MockState(Experiment):
 
 class Engine:
     def __init__(self):
+        self.vllm_config = SimpleNamespace(parallel_config=SimpleNamespace(
+            tensor_parallel_size=2, pipeline_parallel_size=1, data_parallel_size=1,
+            prefill_context_parallel_size=1, decode_context_parallel_size=1,
+            enable_expert_parallel=False, world_size=2, world_size_across_dp=2))
         self.workers = [GraphExtension(), GraphExtension()]
         for rank, worker in enumerate(self.workers):
             worker.rank = rank
 
     def collective_rpc(self, method, args, kwargs=None, timeout=None):
+        if args[0] == "topology":
+            return [LAYOUT.proof(i, LAYOUT.members(i)) for i in range(2)]
         if args[0] == "discover":
             return [{"attention:x": {}}]*2
         if args[0] == "install_group":
@@ -142,7 +149,7 @@ class TestProbeProtocol(unittest.IsolatedAsyncioTestCase):
             with self.subTest(field=field), patch.dict("sys.modules", torch=fake):
                 engine = Engine()
                 link = GraphReplica(engine, 2, ["attention", "ffn"], 2, granular=True)
-                loop = Loop(":memory:", link, link.manifest)
+                loop = Loop(":memory:", link, link.manifest, state=link.policy(lambda *_: True))
                 self.addCleanup(loop.db.close)
                 original = engine.collective_rpc
 

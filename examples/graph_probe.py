@@ -8,6 +8,7 @@ from importlib.metadata import version
 
 from rsinner import Loop
 from rsinner.aclgraph import MARK, require
+from rsinner.topology import engine_topology
 
 
 class Offline:
@@ -15,6 +16,8 @@ class Offline:
 
     def __init__(self, engine):
         self.engine = engine
+        self.topology = engine_topology(engine)
+        require(self.topology.size == 1, "single-process experiment only")
         self.paused = False
 
     def rpc(self, op, *args):

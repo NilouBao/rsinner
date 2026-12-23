@@ -8,6 +8,7 @@ import sys
 
 from .runtime import identity, plan
 from .replica import check_capture
+from .topology import Topology
 
 
 def check(condition, reason):
@@ -45,6 +46,12 @@ def audit(path):
     check(groups and groups.keys() == timings.keys(), "incomplete measurements")
     meta = events[0][2]["metrics"]
     initial = meta["initial"]
+    topology = None
+    if "topology" in host:
+        topology = Topology(**{k: v for k, v in host["topology"].items() if k != "order"})
+        check(topology.spec() == host["topology"] and topology.size == topology.tp == count
+              and topology.dcp == 1 and topology.ep == host["ep"], "invalid graph topology")
+        topology.verify(initial)
     check([r["rank"] for r in initial] == list(range(count)), "bad initial ranks")
     check(all(r["version"] == head and not r["pending"] for r in initial), "unstable baseline")
     check(len({r["worker"] for r in initial}) == count, "duplicate worker")
@@ -118,6 +125,8 @@ def audit(path):
             if p not in ("inspect", "prepare", "materialize", "activate", "abort", "commit", "worker_failure"):
                 continue
             rows = data["workers"]
+            if topology:
+                topology.verify(rows)
             op = data.get("operation", p)
             check(len(rows) == count and {r["rank"] for r in rows} == ranks, "partial rank set")
             if p == "worker_failure":

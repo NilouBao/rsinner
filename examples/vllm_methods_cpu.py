@@ -2,10 +2,11 @@
 import argparse
 import asyncio
 from types import SimpleNamespace
+from unittest.mock import patch
 import torch
 from transformers import Qwen3MoeForCausalLM
 from vllm.v1.worker.worker_base import WorkerWrapperBase
-from rsinner import Loop
+from rsinner import Loop, Topology
 from rsinner.bindings import NATIVE
 
 
@@ -25,6 +26,7 @@ class Worker(Host):
 
 class Link:
     ranks = {0}
+    topology = Topology()
 
     def __init__(self, worker):
         self.worker = worker
@@ -58,7 +60,9 @@ async def main(path):
         enable_trace_function_call_for_thread=lambda: None,
         parallel_config=SimpleNamespace(worker_cls="__main__.Worker",
             worker_extension_cls="rsinner.vllm.WorkerExtension", tensor_parallel_size=1,
-            pipeline_parallel_size=1, data_parallel_size=1),
+            pipeline_parallel_size=1, data_parallel_size=1, prefill_context_parallel_size=1,
+            decode_context_parallel_size=1, enable_expert_parallel=False, world_size=1,
+            world_size_across_dp=1),
         cache_config=SimpleNamespace(enable_prefix_caching=False),
         model_config=SimpleNamespace(enforce_eager=True, supports_multimodal_inputs=False),
         compilation_config=SimpleNamespace())
@@ -72,6 +76,7 @@ async def main(path):
              for k, p in paths.items()}
     manifest = {"host": {"sites": sites, "model": "synthetic-Qwen3Moe", "device": "cpu"},
                 "slots": {k: {"source": NATIVE, "deps": []} for k in sites}}
+    manifest = Link.topology.bind(manifest)
     baseline = worker.rsi_install_methods(manifest)
     loop = Loop(":memory:", Link(worker), manifest)
     base = loop.head
@@ -105,4 +110,7 @@ async def main(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", default="/lab/tiny")
-    asyncio.run(main(parser.parse_args().model))
+    # This fixture has no EngineCore or vLLM distributed process groups.
+    layout = Link.topology
+    with patch.object(Topology, "attest", return_value=layout.proof(0, layout.members(0))):
+        asyncio.run(main(parser.parse_args().model))

@@ -2,7 +2,10 @@
 import asyncio, time, sys, json, os, hashlib, statistics
 from pathlib import Path
 from importlib.metadata import version
-from rsinner import Loop
+from rsinner import Loop, StatePolicy
+from rsinner.parallel import Replay
+from rsinner.topology import engine_topology
+from rsinner.vllm import collect_all
 from lab2.config import settings
 from lab2.plugin import code
 
@@ -17,18 +20,16 @@ def emit(event,**fields):
         f.write(line+"\n")
 
 class Adapter:
-    ranks=set(range(8))
     def __init__(self, engine):
         self.engine=engine
+        self.topology=engine_topology(engine)
+        self.ranks=self.topology.ranks
+        if self.topology.pp != 1 or self.topology.pcp != 1 or self.topology.dcp != 1:
+            raise ValueError("sampling experiment requires TP x DP without CP or PP")
         self.busy=False
         self.paused=False
     async def call(self,op,*args):
-        parts=await self.engine.engine_core.call_utility_all_async(
-            "collective_rpc",op,90,args,{})
-        rows=[r for group in parts for r in group]
-        if sorted(r['rank'] for r in rows)!=list(range(8)):
-            raise RuntimeError(f"bad ranks {rows}")
-        return sorted(rows,key=lambda r:r["rank"])
+        return await collect_all(self.engine, self.topology, op, *args)
     async def pause(self):
         if self.busy or self.paused:
             raise RuntimeError("not idle")
@@ -61,6 +62,8 @@ async def main():
     cfg=settings(dp,int(os.getenv("DRAFT","5")),int(os.getenv("CHUNK","4096")),bool(int(os.getenv("EAGER","0"))))
     extra=json.loads(os.getenv('OVERRIDES','{}'))
     cfg.update(extra)
+    if cfg.get("enable_prefix_caching") or Path('loop-'+name+'.sqlite').exists():
+        raise ValueError("use a new session database with prefix caching disabled")
     host=dict(image='d85708de25c6',vllm=version("vllm"),ascend=version("vllm-ascend"),
               torch=version('torch'), torch_npu=version('torch-npu'), checkpoint="DeepSeek-V4.1-Flash-1017",
               config=cfg,plugin=hashlib.sha256(Path('lab2/plugin.py').read_bytes()).hexdigest())
@@ -71,9 +74,56 @@ async def main():
     from vllm.sampling_params import RequestOutputKind
     engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**cfg))
     emit("ready",seconds=time.time()-start)
-    adapter=Adapter(engine)
-    m={"host":host,"slots":{"sample":{"source":code('stock'),"deps":[]}}}
-    loop=Loop('loop-'+name+'.sqlite',adapter,m,timeout=120)
+    try:
+        adapter=Adapter(engine)
+    except Exception:
+        engine.shutdown(timeout=12)
+        raise
+    dp=adapter.topology.dp
+    m=adapter.topology.bind({"host":host,"slots":{"sample":{"source":code('stock'),"deps":[]}}})
+    reference={}
+
+    async def observe():
+        return await adapter.call("r2_inspect")
+
+    async def resources():
+        return {"ranks":[{k:r[k] for k in ("rank","pid","worker","ptr","nparam")}
+                         for r in await observe()]}
+
+    async def stable(saved):
+        return await resources()==saved
+
+    async def reset(changed):
+        # Exclusive offline runner, no cross-request prefix reuse.
+        return adapter.paused and not adapter.busy and not engine.vllm_config.cache_config.enable_prefix_caching
+
+    async def probe(replica, version, kind):
+        if not adapter.paused or adapter.busy:
+            raise ConnectionError("probe requires an exclusive idle engine")
+        params=SamplingParams(temperature=0.0,max_tokens=16,ignore_eos=True,detokenize=False,
+                              output_kind=RequestOutputKind.DELTA)
+        tokens=[]
+        await engine.resume_generation()
+        try:
+            async for result in engine.generate({"prompt_token_ids":samples[2]["ids"][:256]},
+                    params, f"probe-{replica}-{time.monotonic_ns()}",
+                    data_parallel_rank=replica if dp>1 else None):
+                tokens.extend(result.outputs[0].token_ids)
+        finally:
+            await engine.pause_generation(mode="wait",clear_cache=False)
+        if kind=="baseline":
+            reference[replica]=tokens
+        return dict(ok=len(tokens)==16 and tokens==reference[replica],
+                    digest=hashlib.sha256(json.dumps(tokens).encode()).hexdigest())
+
+    async def verify(version, kind):
+        local={"sample":None}
+        if version!=base:
+            local["fast"]=None
+        return await Replay(adapter.topology,observe,probe,local=local)(version,kind)
+
+    policy=StatePolicy(snapshot=resources,install=stable,invalidate=reset,verify=verify)
+    loop=Loop('loop-'+name+'.sqlite',adapter,m,timeout=120,state=policy)
     base=loop.head
     seq=0
     references={}
@@ -104,8 +154,9 @@ async def main():
         first=None
         adapter.busy=True
         t=clock()
+        target=(seq-1) % dp
         async for res in engine.generate({"prompt_token_ids":ids},params,f"{name}-{seq}",
-                                        data_parallel_rank=0 if dp>1 else None):
+                                        data_parallel_rank=target if dp>1 else None):
             tokens=res.outputs[0].token_ids
             if len(tokens):
                 if first is None:
@@ -125,7 +176,7 @@ async def main():
         r=dict(tag=tag,kind=kind,idx=idx,n=len(ids),k=k,trace=row['trace'],req=row['req'],
                first=first,wall=wall,tpot=(wall-first)*1000/(k-1),tps=k/wall,sha=sha,match=match,
                equal=sum(x==y for x,y in zip(out,ref)),chunks=chunks,maximum=maximum,
-               version=loop.head,seq=seq)
+               version=loop.head,seq=seq,dp_rank=target)
         emit('request',**r)
         with open("tokens.jsonl","a") as f:
             f.write(json.dumps([name,seq,out])+"\n")
@@ -153,7 +204,7 @@ async def main():
         metrics=score(results)
         passed=all(r['match'] for r in results) and len(results)==len(order)
         hit=counts['hits']>0 and (method=='stock' or counts['fast']>0)
-        valid=hit and not counts['failures'] and len(results)==len(order)
+        valid=hit and passed and not counts['failures']
         if kind=="shadow": valid=valid and counts["checks"]>0
         record=dict(tag=tag,method=method,kind=kind,version=loop.head,valid=valid,hit=hit,
                     passed=passed,**counts,**metrics)
@@ -161,9 +212,16 @@ async def main():
         loop.record(loop.head,metrics=record)
         return record if valid else None
     try:
+        await adapter.call('r2_topology')
         initial=prev=await adapter.call('r2_install',m)
         assert all(r['nparam'] and r['version']==base for r in initial)
         emit('installed',rows=initial)
+        await adapter.pause()
+        baseline=await verify(base,"baseline")
+        if not baseline["ok"]:
+            raise RuntimeError(f"incomplete baseline sweep: {baseline}")
+        emit("baseline_sweep", evidence=baseline)
+        await adapter.resume()
         await request("warm",2,32,"warm")
         emit("hot",seconds=time.time()-start)
         order=[2,0,3,1]

@@ -3,6 +3,7 @@ import threading
 
 from .runtime import identity
 from .state import StatePolicy
+from .topology import engine_topology
 
 
 def check_capture(baseline, action, candidate, changed, rows):
@@ -30,22 +31,28 @@ class GraphReplica:
     def __init__(self, engine, tp, sites, batch_size=1, *, index_sources=False, **options):
         self._engine = engine
         self._owner = threading.get_ident()
-        self.ranks = set(range(tp))
+        self.topology = engine_topology(engine)
+        if self.topology.tp != tp or self.topology.size != tp or self.topology.dcp != 1:
+            raise ValueError("graph replica requires exactly one TP group and DCP=1")
+        self.ranks = self.topology.ranks
         self.fenced = True
         self.lost = False
         self._fault = None
         self._vote = None
         self._indexed = index_sources
+        self.topology.verify(self._rpc("topology"))
         if index_sources:
             baseline = self._collect("watch")
             if len({(r["index"], r["sources"]) for r in baseline}) != 1:
                 raise RuntimeError("TP ranks disagree on original source files")
         manifests = self._rpc("install_group", sites, batch_size, **options)
         if (len(manifests) != tp or len({identity(m) for m in manifests}) != 1
-                or manifests[0]["host"]["tp"] != tp):
+                or manifests[0]["host"]["tp"] != tp
+                or manifests[0]["host"].get("topology") != self.topology.spec()):
             raise RuntimeError("TP ranks disagree on model layout")
         self.manifest = manifests[0]
         self.initial = self.snapshots()
+        self.installed_workers = {r["rank"]: (r["pid"], r["worker"]) for r in self.initial}
         self.base = identity(self.manifest)
         if any(s["version"] != self.base or s["pending"] for s in self.initial):
             raise RuntimeError("initial version mismatch")
@@ -55,6 +62,8 @@ class GraphReplica:
         if self._owner != threading.get_ident() or self.lost:
             raise ConnectionError("replica unavailable")
         try:
+            if engine_topology(self._engine) != self.topology:
+                raise ConnectionError("engine topology changed")
             return self._engine.collective_rpc("rsi_graph", args=args, kwargs=kwargs, timeout=160)
         except Exception as exc:
             self.lost = self.fenced = True
@@ -68,7 +77,9 @@ class GraphReplica:
         return sorted(rows, key=lambda r: r["rank"])
 
     def snapshots(self):
-        return self._collect("snapshot")
+        rows = self._collect("snapshot")
+        self.topology.verify(rows)
+        return rows
 
     def scan(self, *, revisions=None):
         """Report affected layer/bucket slots. Never execute modified source files."""

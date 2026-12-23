@@ -56,8 +56,9 @@ def build(manifest, names, live):
 
 
 class Slots:
-    def __init__(self, rank, manifest):
+    def __init__(self, rank, manifest, *, attest=None):
         self.rank = rank
+        self.attest = attest
         self.worker = uuid.uuid4().hex
         manifest = json.loads(encode(manifest))
         self.live = build(manifest, order(manifest), {})
@@ -67,6 +68,9 @@ class Slots:
         return self.live[1][name](*args, **kwargs)
 
     def rpc(self, op, tx, base, candidate=None):
+        proof = self.attest() if self.attest else {}
+        if self.attest and proof.get("rank") != self.rank:
+            raise ConnectionError("global rank changed")
         current = identity(self.live[0])
         if op == "prepare":
             if not tx or self.tx or current != base:
@@ -90,7 +94,7 @@ class Slots:
                 self.previous = self.staged = self.tx = None
         elif op != "inspect":
             raise ValueError(op)
-        return dict(rank=self.rank, pid=os.getpid(), worker=self.worker, op=op, tx=tx,
+        return dict(proof, rank=self.rank, pid=os.getpid(), worker=self.worker, op=op, tx=tx,
                     prepared=identity(self.staged[0]) if self.staged else None,
                     version=identity(self.live[0]),
                     pending=self.tx, objects={k: id(v) for k, v in self.live[1].items()})

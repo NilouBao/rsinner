@@ -41,6 +41,8 @@ def build():
         hosts[ph] = [{k: w[k] for k in ('rank','pid','ptr','nparam')} for w in initial]
         base = initial[0]['version']
         versions, db_events, evaluations = journal(ph)
+        topology = versions[base]['host'].get('topology')
+        size = len(initial)
         for key, body in versions.items():
             saved = body['slots']['sample']['source']
             assert saved.endswith("ctx.dispatch('stock', *args, **kw)") == (key == base)
@@ -58,7 +60,7 @@ def build():
                 assert not pending_requests and not begin
                 assert [v['op'] for v in rpc] == ['inspect','prepare','activate','commit']
                 key = rpc[0]['tx']
-                assert all(v['tx'] == key and v['acks'] == 8 for v in rpc)
+                assert all(v['tx'] == key and v['acks'] == size for v in rpc)
                 journal_row = db_events.pop(key)
                 op = 'restore' if r['method'] == 'stock' else 'apply'
                 seq, spec = journal_row[op]
@@ -72,13 +74,13 @@ def build():
                 for v in rpc:
                     name = v['op']
                     workers = journal_row[name][1]['workers']
-                    assert [w['rank'] for w in workers] == list(range(8))
+                    assert [w['rank'] for w in workers] == list(range(size))
                     assert all(w['pid'] == initial[w['rank']]['pid'] for w in workers)
                     objs[name] = [w['objects']['sample'] for w in workers]
                 assert objs['inspect'] == objs['prepare'] and objs['activate'] == objs['commit']
                 assert previous_objects is None or previous_objects == objs['inspect']
                 changes = list(zip(objs['inspect'], objs['commit']))
-                assert len(changes) == 8 and all(old != new for old, new in changes)
+                assert len(changes) == size and all(old != new for old, new in changes)
                 previous_objects = objs['commit']
                 current = r['new']
                 current_tx = dict(switch_no=len(txs)+1, phase=ph, local_time=fmt(r['ts']),
@@ -117,7 +119,13 @@ def build():
                     confirm += 1
                 for field in ('hits','fast','drafts','checks','failures'):
                     values = [b.get(field,0)-a.get(field,0) for a,b in zip(begin['rows'],end['rows'])]
-                    assert values == [r.get(field,0)] + [0]*7, (ph,r['tag'],field,values)
+                    if topology:
+                        assert min(values) >= 0 and sum(values) == r.get(field,0)
+                        if field == 'hits':
+                            hit = {i // topology['tp'] for i, n in enumerate(values) if n}
+                            assert hit == {q['dp_rank'] for q in pending_requests}
+                    else:
+                        assert values == [r.get(field,0)] + [0]*7, (ph,r['tag'],field,values)
                 assert len(pending_requests) == r['n'] and r['hits'] > 0
                 assert r['method'] == (current_tx['method'] if current_tx else 'stock')
                 assert r['method'] != 'stock' or r['fast'] == 0

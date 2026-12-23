@@ -7,6 +7,7 @@ import time
 
 from .bindings import weight_signature
 from .runtime import Slots, identity
+from .topology import Topology
 from .discovery import inventory, resolve, source_index
 
 NATIVE = "def build(deps): return lambda output, marker: output"
@@ -125,11 +126,16 @@ class Experiment:
         self.capture_window = False
         require(type(max_banks) is int and max_banks >= 3, "max_banks must be an integer >=3")
         self.limit = max_banks
-        self.rank = worker.rank
+        layout = Topology.from_config(cfg)
+        require(layout.pcp == layout.dcp == 1, "context-parallel graph capture not validated")
         require(pc.world_size == pc.tensor_parallel_size and pc.data_parallel_size == 1
                 and pc.pipeline_parallel_size == 1 and self.runner.speculator is None,
                 "one TP group without pipeline or speculation required")
         require(split or pc.world_size == 1, "multi-rank capture requires collective preparation")
+        def attest():
+            return layout.attest(worker.vllm_config)
+
+        self.rank = attest()["rank"]
         manager = self.runner.cudagraph_manager
         require(type(manager).__name__ == "ModelAclGraphManager", f"wrong manager: {type(manager)}")
         require(manager.cudagraph_mode.name == "FULL_DECODE_ONLY",
@@ -155,7 +161,8 @@ class Experiment:
                                          granular=self.granular)
             self.manifest["slots"] = {f"{s}@{n}": dict(source=NATIVE, deps=[])
                                       for s in sites for n in self.buckets}
-        self.slots = Slots(self.rank, self.manifest)
+        self.manifest = layout.bind(self.manifest)
+        self.slots = Slots(self.rank, self.manifest, attest=attest)
         self.active = identity(self.manifest)
         self.baseline = self.active
         self.banks = {self.active: Bank(manager, acl_graph.get_graph_params())}
@@ -307,6 +314,8 @@ class GraphExtension:
         from .runtime import build
         with torch.inference_mode():
             torch.npu.synchronize()
+            if op == "topology":
+                return Topology.from_config(self.vllm_config).attest(self.vllm_config)
             if op == "discover":
                 model = self.model_runner.get_model()
                 sites = inventory(model)

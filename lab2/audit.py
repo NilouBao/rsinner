@@ -43,7 +43,9 @@ def audit():
         initial=part('installed',ph)[0]['rows']
         base=initial[0]['version']
         signatures=[(r['rank'],r['pid'],r['ptr']) for r in initial]
-        assert [x[0] for x in signatures]==list(range(8))
+        cfg=part('start',ph)[0]['host']['config']
+        size=cfg['tensor_parallel_size']*cfg['data_parallel_size']
+        assert [x[0] for x in signatures]==list(range(size))
         current=base
         acc=[]
         for r in events:
@@ -71,6 +73,15 @@ def audit():
             assert db.execute('select version from head').fetchone()[0]==current==base
             versions=list(db.execute('select id,body from versions'))
             for key,body in versions:assert digest(body.encode())==key
+            spec=json.loads(dict(versions)[base])['host'].get('topology')
+            if spec:
+                from rsinner import Topology
+                layout=Topology(**{k:v for k,v in spec.items() if k!='order'})
+                assert spec==layout.spec() and layout.size==size
+                assert (layout.tp,layout.dp)==(cfg['tensor_parallel_size'],cfg['data_parallel_size'])
+                layout.verify(initial)
+                ref=part('baseline_sweep',ph)[0]['evidence']
+                assert ref['ok'] and len(ref['samples'])==layout.dp
             txs=collections.defaultdict(dict)
             evaluations=[]
             for tx,op,detail in db.execute('select tx,phase,detail from events order by seq'):
@@ -84,18 +95,32 @@ def audit():
             assert len(txs)==len(switches)
             for (tx,ops),s in zip(txs.items(),switches):
                 initial_op='restore' if s['method']=='stock' else 'apply'
-                assert list(ops)==[initial_op,'inspect','prepare','activate','decide_commit','commit','committed']
+                expected=['canary'] if spec else []
+                assert list(ops)==[initial_op,'inspect','prepare','activate',*expected,'decide_commit','commit','committed']
+                if spec:
+                    check=ops['canary']
+                    assert check['version']==s['new'] and check['kind']==initial_op
+                    verdict=check['verdict']
+                    assert verdict['ok'] and verdict['layout']==layout.digest
+                    assert verdict['participants']==[[w['rank'],w['pid'],w['worker']] for w in initial]
+                    assert [r['dp'] for r in verdict['samples']]==list(range(layout.dp))
+                    for probe, native in zip(verdict['samples'],ref['samples']):
+                        assert native['dp']==probe['dp'] and probe['result']==native['result']
+                        owners=sorted(i for i in layout.ranks if layout.coords(i)[0]==probe['dp'])
+                        assert probe['hits']['sample']==owners
+                        if initial_op=='apply':assert probe['hits']['fast']==owners
                 assert ops[initial_op]['base']==s['old'] and ops[initial_op]['target']==s['new']
                 assert ops['decide_commit']['version']==s['new']
                 for op in ('inspect','prepare','activate','commit'):
                     workers=ops[op]['workers']
-                    assert sorted(w['rank'] for w in workers)==list(range(8))
+                    assert sorted(w['rank'] for w in workers)==list(range(size))
+                    if spec:layout.verify(workers)
                     for w in workers:
                         assert w['version']==s['old' if op in ('inspect','prepare') else 'new']
                         assert w['pid']==initial[w['rank']]['pid']
                         assert w['pending']==(tx if op in ('prepare','activate') else None)
             info.update(database_integrity='ok',versions=len(versions),commits=len(txs),evaluations=len(evaluations),
-                        workers_per_commit=8,restored_to_base=current==base,base=base,
+                        workers_per_commit=size,restored_to_base=current==base,base=base,
                         stable_pid_and_parameter_pointers=True,pending=0)
     timeline=lineage.build()
     report['lineage']=timeline['totals']

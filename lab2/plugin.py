@@ -3,6 +3,8 @@ import hashlib
 import os
 import time
 from rsinner import Slots
+from rsinner.vllm import worker_identity
+from rsinner.topology import Topology
 
 
 def code(method):
@@ -170,10 +172,14 @@ class Extension:
             return old_fused(mod,submitted_gate_up,milestones)
         AscendSharedExperts._run_a8_mxfp_mlp=finish
 
+    def r2_topology(self):
+        return Topology.from_config(self.vllm_config).attest(self.vllm_config)
+
     def r2_install(self, manifest):
-        p = self.vllm_config.parallel_config
-        rank = int(p.data_parallel_rank)*p.tensor_parallel_size + self.rank%p.tensor_parallel_size
-        self._r2 = Slots(rank,manifest)
+        if hasattr(self, "_r2"):
+            raise RuntimeError("sampling plugin already installed")
+        rank, attest = worker_identity(self, manifest)
+        self._r2 = Slots(rank, manifest, attest=attest)
         self._ctx2 = Context(self.model_runner)
         def delegate(*args, **kw):
             return self._r2.call('sample',self._ctx2,*args,**kw)
@@ -194,8 +200,9 @@ class Extension:
         c.events.clear()
         m=self.model_runner.get_model()
         pointers=[(k,v.data_ptr()) for k,v in m.named_parameters() if v.device.type!='meta']
-        return dict(rank=self._r2.rank,pid=os.getpid(),ptr=hashlib.sha256(repr(pointers).encode()).hexdigest(),
+        receipt = self._r2.rpc("inspect", None, None)
+        return dict(receipt, ptr=hashlib.sha256(repr(pointers).encode()).hexdigest(),
                     nparam=len(pointers),hits=c.hits, fast=c.fast, drafts=c.drafts, cpu_ns=c.cpu_ns,
                     checks=c.checks,failures=c.failures,
                     profile_ms=sum(times), events=len(times), span_ms=span, runner=type(self.model_runner).__name__,
-                    version=self._r2.rpc('inspect',None,None)['version'])
+                    counts={"sample":c.hits, "fast":c.fast})
