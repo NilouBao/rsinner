@@ -176,6 +176,8 @@ def main():
     parser.add_argument("--db")
     parser.add_argument("--checkpoint-revision", help="Immutable weight revision or externally verified digest")
     parser.add_argument("--native-only", action="store_true", help="Run the same inputs without a Worker extension")
+    parser.add_argument("--enable-rsinner", action="store_true",
+                        help="Use the native vLLM-Ascend switch instead of manual extension injection")
     parser.add_argument("--tp", type=int, default=2)
     parser.add_argument("--repeats", type=int, default=4)
     parser.add_argument("--tiny", action="store_true")
@@ -183,6 +185,8 @@ def main():
     parser.add_argument("--ep", action="store_true")
     parser.add_argument("--full", action="store_true")
     args = parser.parse_args()
+    if args.native_only and args.enable_rsinner:
+        parser.error("--native-only and --enable-rsinner are mutually exclusive")
     if not args.native_only:
         require(args.db and not Path(args.db).exists() and args.repeats > 0,
                 "fresh database and positive repeats required")
@@ -190,6 +194,8 @@ def main():
         parser.error("--native-only does not write a database")
     from vllm import LLM, SamplingParams
     extension = {} if args.native_only else dict(worker_extension_cls="rsinner.aclgraph.GraphExtension")
+    if args.enable_rsinner:
+        extension = dict(additional_config={"enable_rsinner": True})
     llm = LLM(model=args.tiny_path if args.tiny else "/model", skip_tokenizer_init=True,
               tensor_parallel_size=args.tp, enable_expert_parallel=args.ep,
               enforce_eager=False, async_scheduling=False, max_model_len=512,
@@ -199,6 +205,10 @@ def main():
                                       cudagraph_capture_sizes=[1, 2]),
               seed=42, **extension)
     try:
+        if args.enable_rsinner:
+            from rsinner.ascend import GRAPH
+            require(llm.llm_engine.vllm_config.parallel_config.worker_extension_cls == GRAPH,
+                    "vLLM-Ascend did not register the rsinner graph extension; check the image")
         params = SamplingParams(temperature=0, max_tokens=4, ignore_eos=True, detokenize=False)
         if args.native_only:
             for batch in (1, 2):

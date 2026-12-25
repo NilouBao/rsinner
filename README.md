@@ -52,6 +52,10 @@ SGLang 0.5.21 的离线适配器使用独占的 `Session`。可分别指定 Atte
 
 ## vLLM-Ascend 接入原型
 
+单卡离线使用 [Session](docs/ascend-session.md) 自动发现方法、建立原生基线、预览变更、验证完整 logits、按版本回滚，再用 `python -m rsinner.session_audit` 核对 SQLite 记录。新版会话已在 CPU 模型和模拟同步宿主上跑通，真实 NPU 路径待验。
+
+使用[原生配置开关](docs/ascend-switch.md)时，在带有本仓补丁的 vLLM-Ascend 镜像中加入 `--additional-config '{"enable_rsinner":true}'`。默认关闭，按执行模式注册 Eager 或解码图 Worker 扩展。可信控制器仍需显式绑定、验证并提交候选。下面的手动接入方式继续保留。
+
 ### ACL Graph 解码图实测
 
 [双卡图更新与回滚实验](docs/verified-updates.md) 在 vLLM-Ascend 0.34.0rc1 V2 的 `FULL_DECODE_ONLY` 模式下，支持按解码批量 1、2 选择性重捕获、预热、复用和回滚。Qwen3.5-4B 和两种随机 MoE 模型的 TP=2 实验覆盖了准备失败、部分激活、验证拒绝。EP 开启后基线失败，尚未验证 EP 热更新。

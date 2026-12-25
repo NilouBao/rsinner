@@ -1,0 +1,36 @@
+diff --git a/vllm_ascend/ascend_config.py b/vllm_ascend/ascend_config.py
+--- a/vllm_ascend/ascend_config.py
++++ b/vllm_ascend/ascend_config.py
+@@ -666,4 +666,6 @@ class AscendConfig:
+     # ---- user-input switches: bool/int/list/str, auto type validation ----
++    # Trusted local hot-update control. Never enable through bool coercion.
++    enable_rsinner: bool = Field(default=False, strict=True)
+     enable_cpu_binding: bool = True
+     shared_engram: SharedEngramConfig | None = None
+     multistream_dsv4_dsa_overlap: bool = True
+diff --git a/vllm_ascend/platform.py b/vllm_ascend/platform.py
+--- a/vllm_ascend/platform.py
++++ b/vllm_ascend/platform.py
+@@ -842,5 +842,22 @@ class NPUPlatform(Platform):
+         # 10.Set pytorch NPU allocator env (vllm_config)
+         _set_pytorch_npu_alloc_env(vllm_config)
++        cls._configure_rsinner(vllm_config)
++
++    @staticmethod
++    def _configure_rsinner(vllm_config: VllmConfig) -> None:
++        enabled = (vllm_config.additional_config or {}).get("enable_rsinner", False)
++        if type(enabled) is not bool:
++            raise ValueError("additional_config.enable_rsinner must be a JSON boolean")
++        if not enabled:
++            return
++
++        try:
++            from rsinner.ascend import configure
++        except ImportError as exc:
++            raise RuntimeError("enable_rsinner requires rsinner with Ascend support on all workers") from exc
++
++        configure(vllm_config)
++        logger.info("rsinner enabled: %s", vllm_config.parallel_config.worker_extension_cls)
+ 
+     @classmethod
+     def set_additional_forward_context(
